@@ -132,29 +132,6 @@ This removes the program, icon and launcher entry. Your settings and caches stay
 rm -rf ~/.config/mutube ~/.cache/mutube
 ```
 
-### Prebuilt binary
-
-If a prebuilt Linux (x86_64) binary is published on the [Releases page](https://github.com/HonourableAF/mutube/releases), you can skip the build:
-
-```fish
-tar xzf mutube-linux-x86_64.tar.gz
-./mutube
-```
-
-You still need `alsa-lib`, and `yt-dlp` and `ffmpeg` for YouTube (step 1).
-
-### Other distros
-
-Install the same things with your package manager, plus a recent Rust from [rustup.rs](https://rustup.rs):
-
-- **Debian / Ubuntu:** `sudo apt install git build-essential pkg-config libasound2-dev yt-dlp ffmpeg fonts-noto-core fonts-noto-cjk`
-- **Fedora:** `sudo dnf install git gcc pkg-config alsa-lib-devel yt-dlp ffmpeg google-noto-sans-cjk-fonts`
-
-Then follow steps 2 to 5 as above.
-
-Local files: mp3, flac, ogg, wav, m4a / aac / alac. Works on Wayland and X11.
-
----
 
 ## Features
 
