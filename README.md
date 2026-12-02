@@ -14,7 +14,7 @@ Inspired by [anhsirk0/beatalvi](https://codeberg.org/anhsirk0/beatalvi), but it 
 
 ## Contents
 
-- [Quick start](#quick-start)
+- [Install](#install)
 - [Features](#features)
 - [Keyboard](#keyboard)
 - [Themes](#themes)
@@ -27,29 +27,132 @@ Inspired by [anhsirk0/beatalvi](https://codeberg.org/anhsirk0/beatalvi), but it 
 
 ---
 
-## Quick start
+## Install
 
-### Run from source (EndeavourOS / Arch)
+A step-by-step guide for **EndeavourOS / Arch** (the commands are for the fish shell, and also work in bash unless noted). Other distros: see [other distros](#other-distros) below.
+
+### 1. Install the requirements
 
 ```fish
-sudo pacman -S --needed rust alsa-lib yt-dlp ffmpeg noto-fonts noto-fonts-cjk
+sudo pacman -S --needed git rust alsa-lib yt-dlp ffmpeg noto-fonts noto-fonts-cjk
+```
+
+- `rust` and `alsa-lib` are needed to build and play audio.
+- `yt-dlp` and `ffmpeg` are only needed for YouTube. Skip them if you only play local files.
+- The Noto fonts make Bengali, Hindi and CJK titles render instead of showing boxes.
+
+If the build later complains that your Rust is too old, update it (`rustup update`, or update the `rust` package).
+
+### 2. Download Mutube
+
+**Option A: git clone (recommended, easy to update later)**
+
+```fish
+cd ~/Projects          # or any folder you like
+git clone https://github.com/HonourableAF/mutube.git
+cd mutube
+```
+
+**Option B: download the zip**
+
+1. Download [main.zip](https://github.com/HonourableAF/mutube/archive/refs/heads/main.zip).
+2. Unzip it and open a terminal in the unzipped folder:
+
+```fish
+cd ~/Downloads
+unzip main.zip
+cd mutube-main
+```
+
+You should now be in the folder that contains `install.sh`, `Cargo.toml` and `src/`. Check with `ls`.
+
+### 3. Try it without installing
+
+```fish
 cargo run --release
 ```
 
-- `yt-dlp` and `ffmpeg` are only needed for YouTube.
-- The Noto fonts make Bengali, Hindi and CJK titles render instead of showing boxes.
-- Local files: mp3, flac, ogg, wav, m4a / aac / alac.
+The first build takes a few minutes. Later runs start instantly.
 
-### Install as a desktop app
+### 4. Install it as an app (optional)
+
+This puts Mutube in your app launcher so you can start it like any other program.
 
 ```fish
-./install.sh      # builds, installs to ~/.local, adds Mutube to your app launcher
-./uninstall.sh    # removes it again
+chmod +x install.sh uninstall.sh     # makes the scripts runnable (needed if they came from a zip)
+./install.sh
 ```
 
-Installs the binary to `~/.local/bin/mutube`, the icon, and a `.desktop` entry with Play/Pause, Next and Previous right-click actions. No root needed.
+What `install.sh` does (no root or `sudo` needed):
 
-Works on Wayland and X11.
+1. Builds the release version.
+2. Copies the program to `~/.local/bin/mutube`.
+3. Installs the icon and a launcher entry, with Play/Pause, Next and Previous in the right-click menu.
+
+When it finishes, press your launcher key and search for **Mutube**. You can also start it from a terminal:
+
+```fish
+mutube
+```
+
+If the terminal says `command not found`, `~/.local/bin` isn't in your PATH. Add it once and open a new terminal:
+
+```fish
+fish_add_path ~/.local/bin                                  # fish
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc    # bash
+```
+
+### 5. First run
+
+1. Mutube scans `~/Music` by default. To add other folders, open **Settings** (key `8`), go to **Music folders**, type the path and press **Add**.
+2. Press **Rescan** if you add files later.
+3. Open the **YouTube** tab (key `4`) to search and stream.
+4. Press `Ctrl+K` for the command palette, or see [Keyboard](#keyboard) for all shortcuts.
+
+### Update
+
+```fish
+cd ~/Projects/mutube      # wherever you cloned it
+git pull
+./install.sh              # rebuilds and reinstalls
+```
+
+If you used the zip, download the new zip and run `./install.sh` again from the new folder. Your settings and playlists are kept.
+
+### Uninstall
+
+```fish
+cd ~/Projects/mutube
+./uninstall.sh
+```
+
+This removes the program, icon and launcher entry. Your settings and caches stay in `~/.config/mutube` and `~/.cache/mutube`. Delete them too if you want a completely clean removal:
+
+```fish
+rm -rf ~/.config/mutube ~/.cache/mutube
+```
+
+### Prebuilt binary
+
+If a prebuilt Linux (x86_64) binary is published on the [Releases page](https://github.com/HonourableAF/mutube/releases), you can skip the build:
+
+```fish
+tar xzf mutube-linux-x86_64.tar.gz
+./mutube
+```
+
+You still need `alsa-lib`, and `yt-dlp` and `ffmpeg` for YouTube (step 1).
+
+### Other distros
+
+Install the same things with your package manager, plus a recent Rust from [rustup.rs](https://rustup.rs):
+
+- **Debian / Ubuntu:** `sudo apt install git build-essential pkg-config libasound2-dev yt-dlp ffmpeg fonts-noto-core fonts-noto-cjk`
+- **Fedora:** `sudo dnf install git gcc pkg-config alsa-lib-devel yt-dlp ffmpeg google-noto-sans-cjk-fonts`
+
+Then follow steps 2 to 5 as above.
+
+Local files: mp3, flac, ogg, wav, m4a / aac / alac. Works on Wayland and X11.
 
 ---
 
