@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mutube
+GenericName=Music Player
+Comment=Minimal music player: local library + YouTube streaming
+Exec=mutube
+Icon=mutube
+Terminal=false
+StartupWMClass=mutube
+StartupNotify=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;audio;player;youtube;mp3;flac;
+Actions=PlayPause;Next;Previous;
+
+[Desktop Action PlayPause]
+Name=Play / Pause
+Exec=mutube --toggle
+
+[Desktop Action Next]
+Name=Next track
+Exec=mutube --next
+
+[Desktop Action Previous]
+Name=Previous track
+Exec=mutube --prev
