@@ -1,77 +1,254 @@
-# mutube
+# Mutube
 
-Minimal, themeable pure-Rust music player (egui). Local library + YouTube streaming, with thumbnails everywhere.
+**A sharp, themeable music player in pure Rust.** Your local library and YouTube in one queue, with artwork everywhere, a command palette, and hooks for your desktop rice.
 
-Inspired by [anhsirk0/beatalvi](https://codeberg.org/anhsirk0/beatalvi), but plays your **local files AND YouTube**.
+Built with [egui](https://github.com/emilk/egui) / eframe. One binary, no web runtime, no account.
 
-## Run (EndeavourOS / Arch)
+<!-- Add a screenshot: save it as assets/screenshot.png and uncomment the next line
+![Mutube](assets/screenshot.png)
+-->
+
+Inspired by [anhsirk0/beatalvi](https://codeberg.org/anhsirk0/beatalvi), but it plays your **local files and YouTube**.
+
+---
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Features](#features)
+- [Keyboard](#keyboard)
+- [Themes](#themes)
+- [Control it from your rice](#control-it-from-your-rice)
+- [Setting up integrations](#setting-up-integrations)
+- [Where things live](#where-things-live)
+- [How it is built](#how-it-is-built)
+- [Development](#development)
+- [Why Mutube](#why-mutube)
+
+---
+
+## Quick start
+
+### Run from source (EndeavourOS / Arch)
+
 ```fish
 sudo pacman -S --needed rust alsa-lib yt-dlp ffmpeg noto-fonts noto-fonts-cjk
 cargo run --release
 ```
-`yt-dlp` + `ffmpeg` are only needed for YouTube; the noto fonts make Bengali/Hindi/CJK titles render. Local files: mp3, flac, ogg, wav, m4a/aac/alac.
 
-YouTube plays by **streaming**: yt-dlp fetches the audio and pipes it into ffmpeg, which decodes it live (no download).
-While a track streams it is also saved to the cache (`~/.cache/mutube/audio`); once saved, seeking in it is instant.
-**Seeking** a stream that is not cached yet resolves a direct audio URL and lets ffmpeg use range requests (fast); if that fails it falls back to restarting the pipe. Rapid arrow-key seeks are coalesced into one jump, and the old audio keeps playing until the new position is ready.
-Without ffmpeg it falls back to downloading each track first.
+- `yt-dlp` and `ffmpeg` are only needed for YouTube.
+- The Noto fonts make Bengali, Hindi and CJK titles render instead of showing boxes.
+- Local files: mp3, flac, ogg, wav, m4a / aac / alac.
 
-## Install as a desktop app
+### Install as a desktop app
+
 ```fish
 ./install.sh      # builds, installs to ~/.local, adds Mutube to your app launcher
 ./uninstall.sh    # removes it again
 ```
-Installs the binary to `~/.local/bin/mutube`, the icon, and a `.desktop` entry (with Play/Pause, Next, Previous right-click actions). No root needed.
 
-## Keys
-space play/pause · N / P next/prev · Left/Right seek 5s · Up/Down volume · S shuffle · R repeat · V side panel · Z visualizer on/off · **F fullscreen visualizer** (Esc exits, ←/→ change style) · **C cycle visualizer style** · / search · Ctrl+K command palette · 1-8 tabs
+Installs the binary to `~/.local/bin/mutube`, the icon, and a `.desktop` entry with Play/Pause, Next and Previous right-click actions. No root needed.
 
-## Where things live
-- config + playlists + queue: `~/.config/mutube/state.json`
-- library cache: `~/.config/mutube/library.json`
-- YouTube audio cache: `~/.cache/mutube/audio/` (clear from Theme & Setup)
+Works on Wayland and X11.
+
+---
 
 ## Features
-- **Library, Albums, Artists, YouTube (streaming + autoplay radio), Playlists, Queue**; fuzzy multi-field search ("ndrv" finds *Neon Drive*), parallel + incremental scanning, virtualized lists, skeleton loaders, sticky group header
-- **Now Playing**: big beat-reactive cover with a palette gradient pulled from the artwork (hue-histogram dominant + secondary colour), frosted-glass panels over a blurred copy of the cover, drag-to-reorder up-next queue with *Clear upcoming*, synced **lyrics** from [LRCLIB](https://lrclib.net) (click a line to seek)
-- **Visualizer**: Spectrum, Bars, Mirror, LED, Glow, Circle, **Waveform**, **Particles**; **fullscreen mode** (`F`); cover and transport buttons pulse with the beat
-- **Responsive layout**: the side panel narrows and then hides in small windows, toolbars wrap, long titles end in an ellipsis (checked at 1100, 1300 and 1910 px with a monospace UI font)
-- **Motion**: tab fade/slide, album-card lift + glow, animated accent bars, eased seek/volume bars, accent that glides between covers (all switchable)
-- **Playback**: **gapless** (next track is queued on the same sink), optional **crossfade** (0-12 s), buffering indicator, sleep timer with a **30 s fade-out**
-- **Command palette** (`Ctrl+K`): fuzzy search, `>` commands · `@` artists · `#` albums · `/` YouTube, recent songs, inline cover/tracklist preview, `Shift+Enter` add to queue, `Alt+Enter` play next, `Ctrl+N/P` move, actions like *Radio from current song*, *Clear upcoming*, *Keep offline*
-- **Integrations**: **ListenBrainz** and **Last.fm** scrobbling, **Discord Rich Presence**, MPRIS (media keys, KDE widget, `playerctl`)
-- **YouTube**: audio quality (Best / Balanced / Data saver), cache size limit, **Keep offline** with download progress (kept songs never get cleared and play without network), optional **Invidious / Piped** backend (search, radio and streaming without yt-dlp; ffmpeg still required), radio that never repeats recent songs and starts fetching earlier
-- **Themes**: miniature-UI preview cards, **export / import as JSON** (`~/.config/mutube/themes/`)
-- **Sound**: 10-band equalizer with presets + live response curve, automatic volume levelling
 
-### Setting up integrations (Settings, bottom)
-- **ListenBrainz**: paste your user token from listenbrainz.org/settings.
-- **Last.fm**: create a free API account at last.fm/api/account/create, enter key + secret, log in once (the password is not stored; only the session key is).
-- **Discord**: create an application at discord.com/developers/applications and paste its Application ID. Needs the Discord desktop app running.
-- Scrobbles follow Last.fm's rules: song longer than 30 s, scrobbled after half of it (max 4 min) of real listening time.
-- Tokens are stored in plain text in `state.json`, like the rest of your settings.
+### Library and browsing
+
+- **Library, Albums, Artists, YouTube, Playlists, Queue, Sound, Settings** as eight tabs.
+- **Fuzzy multi-field search**: typing `ndrv` finds *Neon Drive*.
+- Parallel, incremental scanning of your music folders, with a cached library for instant startup.
+- Virtualized lists, skeleton loaders and a sticky group header, so large libraries stay smooth.
+- Thumbnails everywhere, for local covers and YouTube results alike.
+
+### Playback
+
+- **Gapless playback**: the next track is queued on the same sink before the current one ends.
+- Optional **crossfade** (0 to 12 s).
+- **Sleep timer** with a 30 second fade-out.
+- Buffering indicator, shuffle, repeat (off / all / one) and an **autoplay radio** that never repeats recent songs.
+- Auto-advance runs on a background thread, so it keeps working when the window is on another workspace.
+
+### YouTube
+
+- **Streams instead of downloading**: yt-dlp fetches the audio and pipes it into ffmpeg, which decodes it live. Without ffmpeg it falls back to downloading each track first.
+- While streaming, the track is also saved to the cache, so once saved, seeking in it is instant.
+- **Fast seeking** on uncached streams: Mutube resolves a direct audio URL and lets ffmpeg use range requests, falling back to restarting the pipe. Rapid arrow-key seeks are coalesced into one jump, and the old audio keeps playing until the new position is ready.
+- **Keep offline** with download progress: kept songs are never cleared and play without a network.
+- Audio quality (Best / Balanced / Data saver), cache size limit, and optional browser cookies for yt-dlp.
+- Optional **Invidious** or **Piped** backend for search, radio and streaming without yt-dlp (ffmpeg is still required).
+
+### Now Playing
+
+- Big cover with a glow, a status tag (NOW PLAYING / PAUSED / IDLE) and a live visualizer.
+- A palette pulled from the artwork (hue histogram, dominant plus secondary colour) drives the whole accent.
+- **Up next** queue with drag-to-reorder and *Clear upcoming*.
+- Synced **lyrics** from [LRCLIB](https://lrclib.net), where clicking a line seeks to it.
+- **Visualizer**: Spectrum, Bars, Mirror, LED, Glow, Circle, Waveform and Particles, plus a fullscreen mode.
+- The cover and transport buttons pulse with the beat.
+
+### Sound
+
+- **10-band equalizer** with 8 presets and a live response curve.
+- **Automatic volume levelling**, so loud and quiet songs sit at a similar level.
+
+### Command palette (`Ctrl+K`)
+
+- Fuzzy search across songs, albums, artists and playlists, with an inline cover and tracklist preview.
+- Prefixes: `>` commands, `@` artists, `#` albums, `/` YouTube.
+- Recent songs, `Shift+Enter` to add to the queue, `Alt+Enter` to play next, `Ctrl+N` / `Ctrl+P` to move.
+- Actions such as *Radio from current song*, *Clear upcoming*, *Keep offline* and sleep timers.
+
+### Integrations
+
+- **MPRIS**: media keys, the KDE media widget and `playerctl` work.
+- **ListenBrainz** and **Last.fm** scrobbling.
+- **Discord Rich Presence**.
+- A local control socket and a now-playing JSON file for status bars and scripts (see below).
+
+### Responsive layout
+
+The side panel narrows, then hides, in small windows. Toolbars wrap and long titles end in an ellipsis.
+
+---
+
+## Keyboard
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play / pause |
+| `N` / `P` | Next / previous |
+| `←` / `→` | Seek 5 s |
+| `↑` / `↓` | Volume |
+| `S` / `R` | Shuffle / repeat |
+| `V` | Toggle side panel |
+| `Z` | Visualizer on / off |
+| `C` | Cycle visualizer style |
+| `F` | Fullscreen visualizer (`Esc` exits, `←` / `→` change style) |
+| `/` | Search |
+| `Ctrl+K` | Command palette |
+| `1`–`8` | Jump to a tab (the numbers in the sidebar) |
+
+---
+
+## Themes
+
+Mutube is sharp by design: every corner is square, and no setting changes that. Everything else is yours to change, live.
+
+- **17 presets**: Mutube Night, Ink, Sakura Night, Nord, Gruvbox Dark, Catppuccin Mocha, Dracula, Tokyo Night, Rose Pine, Everforest, Solarized Dark, Brutal Dark, OLED Black, Brutal Light, Paper, Catppuccin Latte, Gruvbox Light.
+- **Layered surfaces**: each dark preset is normalised so the background is the darkest layer, panels sit one step lighter, and hover / selected states one step above that. Borders stay quiet.
+- **Accent**: pick from 10 colours, choose any custom colour, or let it **follow the current artwork** and glide between covers.
+- Custom colours for background, surfaces, text, muted text and border; border thickness, hard shadow, font scale and an optional monospace UI font.
+- Glass panels over a blurred copy of the cover, backdrop and animations, each switchable.
+- **Theme preview cards** are miniature versions of the real UI, so you see the result before you pick it.
+- **Export and import** themes as JSON (`~/.config/mutube/themes/`), with saved themes shown as cards.
+
+---
 
 ## Control it from your rice
+
 Mutube writes `$XDG_RUNTIME_DIR/mutube/now.json` and listens on `$XDG_RUNTIME_DIR/mutube/ctl.sock`.
 
 ```fish
 mutube --toggle | --next | --prev | --stop | --shuffle | --repeat | --like | --viz
+mutube --play | --pause
 mutube --vol 60        # or +5 / -5
 mutube --seek +10      # or -10 / 90
 mutube --status        # JSON
 mutube --status --format "{artist} - {title}  {pos}/{dur}"   # waybar-friendly
 mutube --watch         # live JSON events: state changes + spectrum bars (~30 fps)
 ```
-`now.json` has: state, title, artist, album, duration, position, source, uid, **accent** (#rrggbb, follows the artwork),
-**cover** (file path), volume, shuffle, repeat, autoplay, queue, equalizer, levelling.
 
-Example waybar module:
+`now.json` contains: state, title, artist, album, duration, position, source, uid, **accent** (`#rrggbb`, follows the artwork), **cover** (file path), volume, shuffle, repeat, autoplay, queue, equalizer and levelling.
+
+Example Waybar module:
+
 ```json
-"custom/mutube": { "exec": "mutube --status --format '{artist} - {title}'", "interval": 2, "on-click": "mutube --toggle" }
+"custom/mutube": {
+  "exec": "mutube --status --format '{artist} - {title}'",
+  "interval": 2,
+  "on-click": "mutube --toggle"
+}
 ```
+
+Because the accent and cover path are exposed, your bar, launcher or glow overlay can match whatever is playing.
+
+---
+
+## Setting up integrations
+
+Everything is under **Settings → Scrobbling & Presence**.
+
+- **ListenBrainz**: paste your user token from [listenbrainz.org/settings](https://listenbrainz.org/settings).
+- **Last.fm**: create a free API account at last.fm/api/account/create, enter the key and secret, and log in once. The password is not stored; only the session key is.
+- **Discord**: create an application at [discord.com/developers/applications](https://discord.com/developers/applications) and paste its Application ID. The Discord desktop app must be running.
+
+Scrobbles follow Last.fm's rules: the song must be longer than 30 s, and it is scrobbled after half of it (max 4 min) of real listening time.
+
+Tokens are stored in plain text in `state.json`, like the rest of your settings. Keep that in mind before sharing the file.
+
+---
+
+## Where things live
+
+| What | Path |
+| --- | --- |
+| Config, playlists, queue | `~/.config/mutube/state.json` |
+| Library cache | `~/.config/mutube/library.json` |
+| Saved themes | `~/.config/mutube/themes/` |
+| YouTube audio cache | `~/.cache/mutube/audio/` (clear it from Settings) |
+| Control socket and now-playing file | `$XDG_RUNTIME_DIR/mutube/` |
+
+If `state.json` can't be read, Mutube keeps a copy as `state.json.corrupt` instead of overwriting it, and saves are written to a temp file and renamed so a crash can't wipe your playlists.
+
+---
+
+## How it is built
+
+About 10,000 lines of Rust across 31 files.
+
+| Area | Files |
+| --- | --- |
+| App state and screens | `app.rs`, `app/albums.rs`, `app/np.rs`, `app/palette.rs`, `app/sound.rs`, `app/settings2.rs` |
+| Background engine (gapless, crossfade, auto-advance) | `app/engine.rs`, `player.rs` |
+| Audio pipeline | `pcm.rs` (yt-dlp → ffmpeg), `dsp.rs` (EQ and levelling), `viz.rs` (FFT), `viz2.rs` (waveform, particles) |
+| YouTube | `youtube.rs`, `ytapi.rs` (Invidious / Piped), `app/yt.rs` |
+| Library | `library.rs` (tags via lofty), `groups.rs`, `fuzzy.rs` |
+| Look | `theme.rs`, `ui.rs` (hand-painted widgets), `thumbs.rs` (artwork, palette, blur), `app/fx.rs` (accent glide, beat, transitions), `fonts.rs` |
+| Desktop integration | `ipc.rs`, `media.rs` (MPRIS), `scrobble.rs`, `discord.rs`, `lyrics.rs`, `app/integ.rs`, `app/integrations.rs` |
+
+Main dependencies: `eframe` (glow, Wayland and X11), `rodio` with symphonia, `lofty`, `souvlaki`, `ureq`, `serde`.
+
+Track rows, album cards, sliders and transport buttons are painted by hand rather than built from stock widgets. That keeps lists fast and the look consistent.
+
+---
 
 ## Development
+
 ```fish
-cargo test          # unit tests: fuzzy search, gapless/gain engine, scrobbling rules, Discord IPC framing, LRC parsing, Invidious/Piped parsing, ...
+cargo test          # 36 unit tests
+cargo run --release
 ```
-Headless UI testing hooks: `MUTUBE_TEST_PALETTE="query"` and `MUTUBE_TEST_TAB=settings|albums|youtube` open the palette / a tab at startup.
+
+The tests cover fuzzy search, the gapless and gain engine, scrobbling rules, Discord IPC framing, LRC parsing, Invidious / Piped parsing, the equalizer, the FFT analyzer, artwork palette extraction, the IPC socket and state migration.
+
+Headless UI testing hooks (harmless in normal use):
+
+- `MUTUBE_TEST_PALETTE="query"` opens the command palette at startup.
+- `MUTUBE_TEST_TAB=settings|albums|artists|youtube|playlists|queue|sound` opens that tab at startup.
+
+---
+
+## Why Mutube
+
+- **Local and YouTube in one place.** One library, one queue, one set of playlists. Mix a FLAC from your disk with a YouTube track and nothing treats them differently.
+- **Streams without downloading.** YouTube plays live through yt-dlp and ffmpeg, caches as it goes, and lets you keep favourites offline.
+- **Light and native.** A single Rust binary, no browser engine, no Electron. Lists are virtualized, so a big library stays smooth.
+- **A look that is actually yours.** 17 presets, live editing, an accent that follows the cover, and import / export. The sharp, layered design is consistent from the sidebar to the theme previews.
+- **Made for tiling and rice setups.** MPRIS, a control socket, a live JSON feed, a Waybar-friendly status command, and an accent colour your other tools can read.
+- **Keyboard-first.** A fuzzy command palette and a short list of shortcuts mean you rarely need the mouse.
+- **Real listening features.** Gapless playback, crossfade, a 10-band equalizer, volume levelling and synced lyrics, not just play and pause.
+- **No account and no tracking.** Nothing is sent anywhere unless you use YouTube or lyrics, or switch on scrobbling or Discord yourself. Your settings are one readable JSON file.
+- **Small enough to hack.** About 10,000 lines in clearly separated modules, with 36 tests behind the tricky parts like gapless handover, scrobbling rules and seeking.
