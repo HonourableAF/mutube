@@ -330,6 +330,10 @@ impl App {
             }
         }
         cfg.ui_version = UI_VERSION;
+        // a style that no longer exists (the removed Particles) falls back to the first one
+        if cfg.theme.viz_style as usize >= viz2::STYLE_NAMES.len() {
+            cfg.theme.viz_style = 0;
+        }
         crate::fonts::install(&cc.egui_ctx);
         let (tx, rx) = channel();
         let (player, player_err) = match Player::new(cfg.volume) {
@@ -1299,6 +1303,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             self.analyzer.decay();
+            viz2::decay();
             if self.analyzer.bars.iter().any(|&b| b > 0.01) {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }

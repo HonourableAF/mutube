@@ -123,7 +123,7 @@ pub struct Theme {
     /// Pull the accent colour from the current artwork / thumbnail.
     pub art_accent: bool,
     pub show_viz: bool,
-    /// 0 = spectrum, 1 = bars, 2 = mirror, 3 = LED, 4 = glow, 5 = circle, 6 = waveform, 7 = particles
+    /// 0 = spectrum, 1 = bars, 2 = mirror, 3 = LED, 4 = glow, 5 = circle, 6 = waveform
     pub viz_style: u8,
     /// Frosted-glass panels over a blurred copy of the cover (0 = solid, 1 = most transparent).
     pub glass: f32,

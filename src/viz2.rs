@@ -1,31 +1,26 @@
-//! Extra visualizer styles that need more than the FFT bars: oscilloscope waveform and beat-driven particles.
+//! Extra visualizer style that needs more than the FFT bars: the oscilloscope waveform.
 //! State lives in a UI-thread local so the existing `spectrum()` call sites do not need new parameters.
 
-use eframe::egui;
-use eframe::egui::{epaint::PathStroke, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{epaint::PathStroke, Color32, Painter, Pos2, Rect, Shape, Stroke};
 use std::cell::RefCell;
 
-pub const STYLE_NAMES: &[&str] = &["Spectrum", "Bars", "Mirror", "LED", "Glow", "Circle", "Waveform", "Particles"];
+pub const STYLE_NAMES: &[&str] = &["Spectrum", "Bars", "Mirror", "LED", "Glow", "Circle", "Waveform"];
 
-struct P {
-    pos: Pos2,
-    vel: egui::Vec2,
-    life: f32,
-    size: f32,
-    mixv: f32,
-}
+/// Samples drawn per frame, and how many are kept so a stable trigger point can be found.
+const SHOW: usize = 768;
+const KEEP: usize = 1536;
 
 #[derive(Default)]
 struct St {
     wave: Vec<f32>,
     beat: f32,
     second: Option<Color32>,
-    parts: Vec<P>,
-    rng: u64,
+    /// Slowly-releasing peak level, so the waveform keeps its size when the volume slider moves.
+    peak: f32,
 }
 
 thread_local! {
-    static ST: RefCell<St> = RefCell::new(St { rng: 0x2545F4914F6CDD1D, ..Default::default() });
+    static ST: RefCell<St> = RefCell::new(St::default());
 }
 
 /// Call once per frame with the latest mono samples and the current beat pulse (0..1).
@@ -36,7 +31,22 @@ pub fn feed(wave: &[f32], beat: f32, second: Color32) {
         s.second = Some(second);
         s.wave.clear();
         let n = wave.len();
-        s.wave.extend_from_slice(&wave[n.saturating_sub(768)..]);
+        s.wave.extend_from_slice(&wave[n.saturating_sub(KEEP)..]);
+        let frame_peak = s.wave.iter().fold(0.0f32, |m, &x| if x.is_finite() { m.max(x.abs()) } else { m });
+        s.peak = frame_peak.max(s.peak * 0.995);
+    });
+}
+
+/// Call each frame while nothing is playing: the line settles to flat like the spectrum bars do,
+/// instead of freezing on the last frame.
+pub fn decay() {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        for x in s.wave.iter_mut() {
+            *x *= 0.8;
+        }
+        s.peak *= 0.98;
+        s.beat = 0.0;
     });
 }
 
@@ -53,29 +63,44 @@ fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// Smoothed oscilloscope line with a soft glow, mirrored fill towards the centre line.
+/// Where the drawn window starts: the first rising zero crossing that still leaves a full window after it,
+/// or the latest window when there is none (silence, DC offset).
+fn trigger(w: &[f32]) -> usize {
+    let n = w.len();
+    if n <= SHOW {
+        return 0;
+    }
+    (1..n - SHOW).find(|&i| w[i - 1] <= 0.0 && w[i] > 0.0).unwrap_or(n - SHOW)
+}
+
+/// Oscilloscope line with a soft glow. The window starts at a rising zero crossing (a scope "trigger"), so a
+/// steady tone holds still instead of scrolling, and the height is auto-levelled so it ignores the volume slider.
 pub fn waveform(p: &Painter, area: Rect, acc: Color32, second: Color32) {
     ST.with(|s| {
         let s = s.borrow();
         let n = s.wave.len();
-        if n < 32 {
+        if n < SHOW / 2 {
             p.line_segment([area.left_center(), area.right_center()], Stroke::new(2.0, alpha(acc, 0.6)));
             return;
         }
+        let start = trigger(&s.wave);
+        let w = &s.wave[start..(start + SHOW).min(n)];
+        let m = w.len();
+        let gain = (0.95 / s.peak.max(0.08)).min(12.0);
         let pts = 180usize;
-        let step = (n as f32 / pts as f32).max(1.0);
+        let step = (m as f32 / pts as f32).max(1.0);
         let mid = area.center().y;
-        let amp = area.height() * 0.46 * (1.0 + s.beat * 0.25);
+        let amp = area.height() * 0.46 * (1.0 + s.beat * 0.12);
         let mut v: Vec<Pos2> = Vec::with_capacity(pts);
         let mut prev = 0.0;
         for i in 0..pts {
-            let a = (i as f32 * step) as usize;
-            let b = (((i + 1) as f32 * step) as usize).min(n);
-            let mean = if b > a { s.wave[a..b].iter().sum::<f32>() / (b - a) as f32 } else { 0.0 };
+            let a = ((i as f32 * step) as usize).min(m.saturating_sub(1));
+            let b = (((i + 1) as f32 * step) as usize).min(m);
+            let mean = if b > a { w[a..b].iter().sum::<f32>() / (b - a) as f32 } else { 0.0 };
             let mean = if mean.is_finite() { mean } else { 0.0 };
             prev = prev * 0.45 + mean * 0.55; // light smoothing
             let edge = (i as f32 / (pts - 1) as f32 * std::f32::consts::PI).sin().max(0.0).powf(0.6);
-            let y = mid - (prev * 1.8).clamp(-1.0, 1.0) * amp * edge;
+            let y = mid - (prev * gain).clamp(-1.0, 1.0) * amp * edge;
             v.push(Pos2::new(area.left() + area.width() * i as f32 / (pts - 1) as f32, y));
         }
         for (w, a) in [(14.0, 0.07), (8.0, 0.14), (4.0, 0.3)] {
@@ -93,50 +118,48 @@ pub fn waveform(p: &Painter, area: Rect, acc: Color32, second: Color32) {
     });
 }
 
-/// Particles that rise from the bottom; bass spawns them, beats burst a bunch at once.
-pub fn particles(p: &Painter, area: Rect, acc: Color32, second: Color32, bars: &[f32]) {
-    let dt = p.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
-    ST.with(|s| {
-        let mut s = s.borrow_mut();
-        let bass = if bars.len() >= 4 { bars[..4].iter().sum::<f32>() / 4.0 } else { 0.0 };
-        let mid = if bars.len() >= 16 { bars[bars.len() / 3..bars.len() / 3 + 6].iter().sum::<f32>() / 6.0 } else { 0.0 };
-        let rnd = |st: &mut St| {
-            st.rng ^= st.rng << 13;
-            st.rng ^= st.rng >> 7;
-            st.rng ^= st.rng << 17;
-            (st.rng >> 40) as f32 / (1u64 << 24) as f32
-        };
-        let want = (bass * 130.0 + mid * 80.0 + 9.0) * dt + if s.beat > 0.92 { 14.0 } else { 0.0 };
-        let mut spawn = want as usize + if rnd(&mut s) < want.fract() { 1 } else { 0 };
-        while spawn > 0 && s.parts.len() < 260 {
-            spawn -= 1;
-            let x = area.left() + area.width() * rnd(&mut s);
-            let up = area.height() * (0.35 + 0.9 * rnd(&mut s) * (0.4 + bass));
-            let vx = (rnd(&mut s) - 0.5) * 40.0;
-            let size = 1.2 + rnd(&mut s) * 3.2 * (0.6 + bass);
-            let mixv = rnd(&mut s);
-            s.parts.push(P { pos: Pos2::new(x, area.bottom()), vel: vec2(vx, -up), life: 1.0, size, mixv });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(freq: f32, phase: f32, n: usize) -> Vec<f32> {
+        (0..n).map(|k| 0.5 * (std::f32::consts::TAU * freq * k as f32 / 44100.0 + phase).sin()).collect()
+    }
+
+    #[test]
+    fn trigger_locks_to_a_rising_zero_crossing_for_any_phase() {
+        for p in 0..16 {
+            let w = sine(200.0, p as f32 * 0.4, KEEP);
+            let s = trigger(&w);
+            assert!(s >= 1 && w[s - 1] <= 0.0 && w[s] > 0.0, "phase {p}: start {s} is not a rising crossing");
+            assert!(s < 230, "phase {p}: start {s} is more than one period (220 samples) in");
         }
-        for q in s.parts.iter_mut() {
-            q.pos += q.vel * dt;
-            q.vel.y *= 1.0 - 0.6 * dt;
-            q.vel.x += (q.pos.y * 0.07).sin() * 12.0 * dt;
-            q.life -= dt * 0.7;
+    }
+
+    #[test]
+    fn trigger_uses_the_latest_window_when_there_is_no_crossing() {
+        assert_eq!(trigger(&vec![0.3; KEEP]), KEEP - SHOW);
+        assert_eq!(trigger(&vec![0.0; 100]), 0);
+    }
+
+    #[test]
+    fn waveform_settles_to_flat_after_playback_stops() {
+        feed(&sine(300.0, 0.0, KEEP), 0.5, Color32::WHITE);
+        for _ in 0..40 {
+            decay();
         }
-        s.parts.retain(|q| q.life > 0.0 && area.expand(8.0).contains(q.pos));
-        for q in &s.parts {
-            let c = mixc(acc, second, q.mixv);
-            let a = q.life.clamp(0.0, 1.0);
-            p.circle_filled(q.pos, q.size * 3.2, alpha(c, a * 0.07));
-            p.circle_filled(q.pos, q.size, alpha(c, a * 0.9));
-        }
-        // a soft floor glow that breathes with the bass
-        let g = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - 10.0 - bass * 26.0), area.right_bottom());
-        let n = 6;
-        for i in 0..n {
-            let t = i as f32 / n as f32;
-            let r = Rect::from_min_max(Pos2::new(g.left(), g.top() + g.height() * t), Pos2::new(g.right(), g.top() + g.height() * (t + 1.0 / n as f32)));
-            p.rect_filled(r, 0.0, alpha(acc, 0.05 + 0.11 * t * (0.4 + bass)));
-        }
-    });
+        ST.with(|s| {
+            let s = s.borrow();
+            assert!(s.wave.iter().all(|x| x.abs() < 1e-3));
+            assert_eq!(s.beat, 0.0);
+        });
+    }
+
+    #[test]
+    fn non_finite_samples_do_not_poison_the_level() {
+        let mut w = sine(300.0, 0.0, KEEP);
+        w[10] = f32::NAN;
+        feed(&w, 0.0, Color32::WHITE);
+        ST.with(|s| assert!(s.borrow().peak.is_finite()));
+    }
 }

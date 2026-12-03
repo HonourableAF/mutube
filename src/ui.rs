@@ -582,7 +582,7 @@ pub fn icon_btn(ui: &mut Ui, th: &Theme, acc: Color32, icon: Icon, size: f32, pr
 
 /// Spectrum styles:
 /// 0 = filled mountain, 1 = bars + reflection, 2 = mirror, 3 = LED blocks,
-/// 4 = soft glow bars, 5 = circular ring.
+/// 4 = neon glow tubes, 5 = circular ring, 6 = oscilloscope waveform.
 pub fn spectrum(p: &Painter, th: &Theme, acc: Color32, area: Rect, bars: &[f32], peaks: &[f32]) {
     let n = bars.len();
     if n < 2 {
@@ -593,10 +593,6 @@ pub fn spectrum(p: &Painter, th: &Theme, acc: Color32, area: Rect, bars: &[f32],
     let lo = col(mix(a, th.bg, 0.55));
     if th.viz_style == 6 {
         crate::viz2::waveform(p, area, acc, crate::viz2::second(acc));
-        return;
-    }
-    if th.viz_style == 7 {
-        crate::viz2::particles(p, area, acc, crate::viz2::second(acc), bars);
         return;
     }
     match th.viz_style {
@@ -665,41 +661,49 @@ pub fn spectrum(p: &Painter, th: &Theme, acc: Color32, area: Rect, bars: &[f32],
             }
         }
         4 => {
-            // Soft glow bars — rounded feel via layered alpha rects
-            let gap = 3.0;
-            let bw = ((area.width() - gap * (n as f32 - 1.0)) / n as f32).max(2.0);
+            // Glow: thin neon tubes with a white-hot tip and a bloom that is strongest at the tip, standing on a glowing
+            // base line. Deliberately nothing like Bars (wide solid gradient bars with a reflection and peak caps).
+            let step = area.width() / n as f32;
+            let core = (step * 0.22).clamp(1.5, 3.5);
+            let k = (step / 9.0).clamp(0.35, 1.0); // tame the bloom when the tubes are packed tightly
+            let base = area.bottom();
+            for (grow, a) in [(7.0, 0.05), (3.5, 0.10)] {
+                p.rect_filled(Rect::from_min_max(Pos2::new(area.left(), base - 1.0 - grow), Pos2::new(area.right(), base)), CornerRadius::ZERO, with_alpha(acc, a));
+            }
+            p.rect_filled(Rect::from_min_max(Pos2::new(area.left(), base - 1.0), Pos2::new(area.right(), base)), CornerRadius::ZERO, with_alpha(hi, 0.75));
             for (i, &v) in bars.iter().enumerate() {
-                let x = area.left() + i as f32 * (bw + gap);
-                let h = (v * area.height()).max(2.0);
-                let bar = Rect::from_min_max(Pos2::new(x, area.bottom() - h), Pos2::new(x + bw, area.bottom()));
-                // outer glow
-                p.rect_filled(bar.expand2(vec2(2.0, 3.0)), CornerRadius::ZERO, with_alpha(acc, 0.12));
-                grad_rect(p, bar, with_alpha(hi, 0.95), with_alpha(lo, 0.75));
-                let pk = peaks.get(i).copied().unwrap_or(v).max(v);
-                if pk > 0.05 {
-                    let py = area.bottom() - pk * area.height() - 2.0;
-                    p.rect_filled(Rect::from_min_size(Pos2::new(x, py), vec2(bw, 2.0)), CornerRadius::ZERO, with_alpha(hi, 0.85));
+                let cx = area.left() + (i as f32 + 0.5) * step;
+                let h = (v * (area.height() - 4.0)).max(2.0);
+                let top = base - h;
+                for (g, a) in [(8.0, 0.05), (5.0, 0.09), (2.5, 0.15)] {
+                    let r = Rect::from_min_max(Pos2::new(cx - core / 2.0 - g, top - g), Pos2::new(cx + core / 2.0 + g, base));
+                    grad_rect(p, r, with_alpha(acc, a * k * (0.45 + v)), with_alpha(acc, 0.0));
                 }
+                grad_rect(p, Rect::from_min_max(Pos2::new(cx - core / 2.0, top), Pos2::new(cx + core / 2.0, base)), Color32::WHITE, with_alpha(lo, 0.30));
+                let tip = Rect::from_center_size(Pos2::new(cx, top), vec2(core + 2.0, core + 2.0));
+                p.rect_filled(tip.expand(3.0), CornerRadius::ZERO, with_alpha(acc, 0.22 * k));
+                p.rect_filled(tip, CornerRadius::ZERO, Color32::WHITE);
             }
         }
         _ => {
-            // Circular ring visualizer
+            // Ring: lows at the top, mirrored left and right so it is seamless (the highs meet at the bottom)
             let cx = area.center().x;
             let cy = area.center().y;
             let r_outer = area.width().min(area.height()) * 0.48;
             let r_inner = r_outer * 0.42;
-            let step = std::f32::consts::TAU / n as f32;
+            let width = (std::f32::consts::PI * r_inner / n as f32 * 0.8).clamp(1.2, 3.5);
             for (i, &v) in bars.iter().enumerate() {
-                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * step;
+                let f = (i as f32 + 0.5) / n as f32;
                 let len = r_inner + v * (r_outer - r_inner);
-                let (s, c) = ang.sin_cos();
-                let p0 = Pos2::new(cx + c * r_inner, cy + s * r_inner);
-                let p1 = Pos2::new(cx + c * len, cy + s * len);
                 let t = v.clamp(0.0, 1.0);
-                let color = col(mix(rgb_of(lo), rgb_of(hi), t));
-                p.line_segment([p0, p1], Stroke::new(2.2, with_alpha(color, 0.35 + 0.65 * t)));
+                let color = with_alpha(col(mix(rgb_of(lo), rgb_of(hi), t)), 0.35 + 0.65 * t);
+                for side in [1.0f32, -1.0] {
+                    let ang = -std::f32::consts::FRAC_PI_2 + side * f * std::f32::consts::PI;
+                    let (s, c) = ang.sin_cos();
+                    p.line_segment([Pos2::new(cx + c * r_inner, cy + s * r_inner), Pos2::new(cx + c * len, cy + s * len)], Stroke::new(width, color));
+                }
             }
-            // subtle center disc
+            // subtle centre disc
             p.circle_filled(Pos2::new(cx, cy), r_inner * 0.55, with_alpha(acc, 0.08));
             p.circle_stroke(Pos2::new(cx, cy), r_inner * 0.55, Stroke::new(1.0, with_alpha(acc, 0.25)));
         }

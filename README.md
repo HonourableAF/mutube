@@ -166,7 +166,7 @@ rm -rf ~/.config/mutube ~/.cache/mutube
 - A palette pulled from the artwork (hue histogram, dominant plus secondary colour) drives the whole accent.
 - **Up next** queue with drag-to-reorder and *Clear upcoming*.
 - Synced **lyrics** from [LRCLIB](https://lrclib.net), where clicking a line seeks to it.
-- **Visualizer**: Spectrum, Bars, Mirror, LED, Glow, Circle, Waveform and Particles, plus a fullscreen mode.
+- **Visualizer**: Spectrum, Bars, Mirror, LED, Glow, Circle and Waveform, plus a fullscreen mode.
 - The cover and transport buttons pulse with the beat.
 
 ### Sound
@@ -293,7 +293,7 @@ About 10,000 lines of Rust across 31 files.
 | --- | --- |
 | App state and screens | `app.rs`, `app/albums.rs`, `app/np.rs`, `app/palette.rs`, `app/sound.rs`, `app/settings2.rs` |
 | Background engine (gapless, crossfade, auto-advance) | `app/engine.rs`, `player.rs` |
-| Audio pipeline | `pcm.rs` (yt-dlp → ffmpeg), `dsp.rs` (EQ and levelling), `viz.rs` (FFT), `viz2.rs` (waveform, particles) |
+| Audio pipeline | `pcm.rs` (yt-dlp → ffmpeg), `dsp.rs` (EQ and levelling), `viz.rs` (FFT), `viz2.rs` (waveform) |
 | YouTube | `youtube.rs`, `ytapi.rs` (Invidious / Piped), `app/yt.rs` |
 | Library | `library.rs` (tags via lofty), `groups.rs`, `fuzzy.rs` |
 | Look | `theme.rs`, `ui.rs` (hand-painted widgets), `thumbs.rs` (artwork, palette, blur), `app/fx.rs` (accent glide, beat, transitions), `fonts.rs` |
