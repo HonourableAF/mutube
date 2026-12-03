@@ -523,7 +523,9 @@ impl App {
                 ctx.set_cursor_icon(egui::CursorIcon::None);
             }
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::F)) {
+        // Esc exits here; F is handled once, in keys() - handling it here too made the same key press
+        // switch fullscreen on and straight back off in the frame it was entered
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             exit = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
