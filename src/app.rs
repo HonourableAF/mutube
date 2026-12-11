@@ -38,6 +38,7 @@ mod integrations;
 mod settings2;
 mod np;
 mod palette;
+mod remote;
 mod yt;
 mod sound;
 
@@ -191,7 +192,10 @@ enum Msg {
     Radio(Result<Vec<Track>, String>),
     Pcm { gen: u64, id: String, start: f32, res: Result<PcmStream, String> },
     /// Background auto-advance started the next track (UI should sync queue_idx / current).
-    AutoAdvanced { gen: u64, idx: usize, track: Track },
+    /// `back` = it moved to an earlier track (Previous), so the UI should unwind its history instead of adding to it.
+    AutoAdvanced { gen: u64, idx: usize, track: Track, back: bool },
+    /// Play / pause was done by the background worker (window hidden): bring the UI in line.
+    RemotePaused(bool),
     /// Background noticed end-of-queue with no repeat.
     AutoStopped { gen: u64 },
     Kept(String, Result<PathBuf, String>),
@@ -289,9 +293,16 @@ pub struct App {
     media_state: Option<PlayState>,
     media_cover: bool,
     media_dirty: bool,
+    media_pos_at: Instant,
+    /// When the UI last ran a frame: the background MPRIS fallback only steps in while this goes stale.
+    ui_beat: Arc<Mutex<Instant>>,
+    /// (track uid, cover url) the UI last gave MPRIS, so the background fallback can reuse a local cover.
+    cover_hint: Arc<Mutex<(String, String)>>,
 
     /// Background watchdog flag (also used to arm auto-advance).
     wake_playing: Arc<AtomicBool>,
+    /// Media keys / control-socket transport commands (work while the window is hidden).
+    hub: Option<Arc<remote::Hub>>,
     /// Shared with the auto-advance thread: queue snapshot + player.
     auto: Arc<Mutex<AutoState>>,
 
@@ -422,7 +433,11 @@ impl App {
             media_state: None,
             media_cover: false,
             media_dirty: false,
+            media_pos_at: Instant::now(),
+            ui_beat: Arc::new(Mutex::new(Instant::now())),
+            cover_hint: Arc::new(Mutex::new((String::new(), String::new()))),
             wake_playing: Arc::new(AtomicBool::new(false)),
+            hub: None,
             auto: auto0,
             tab: Tab::Library,
             pl_sel: 0,
@@ -526,6 +541,11 @@ impl App {
             s.gapless = self.cfg.gapless;
             s.crossfade = self.cfg.crossfade;
             s.cur_dur = self.current.as_ref().map(|t| t.duration).unwrap_or(0.0);
+            s.cur = self.current.clone();
+            s.cur_at = self.cfg.queue_idx;
+            s.has_audio = self.has_audio;
+            s.paused = self.paused;
+            s.busy = self.loading.is_some() || self.seeking;
             if !queued {
                 // a pre-opened next track may be stale now (queue / shuffle / repeat changed): re-pick it
                 s.next = None;
@@ -584,11 +604,15 @@ impl App {
     fn poll_msgs(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::AutoAdvanced { gen, idx, track } => {
+                Msg::AutoAdvanced { gen, idx, track, back } => {
                     // Background thread already started audio; just sync UI state.
                     if gen >= self.play_gen {
                         self.play_gen = gen;
-                        if let Some(prev) = self.cfg.queue_idx.filter(|&p| p != idx) {
+                        if back {
+                            if self.history.last() == Some(&idx) {
+                                self.history.pop();
+                            }
+                        } else if let Some(prev) = self.cfg.queue_idx.filter(|&p| p != idx) {
                             self.history.push(prev);
                         }
                         self.cfg.queue_idx = Some(idx);
@@ -609,6 +633,12 @@ impl App {
                         self.prefetch_next();
                         self.maybe_radio();
                     }
+                }
+                Msg::RemotePaused(p) => {
+                    self.paused = p;
+                    self.has_audio = true;
+                    self.media_dirty = true;
+                    self.sync_auto(!p);
                 }
                 Msg::Kept(id, r) => match r {
                 Ok(_) => {
@@ -1294,7 +1324,7 @@ impl App {
         let playing = self.has_audio && !self.paused;
         self.wake_playing.store(playing || self.loading.is_some() || self.seeking, Ordering::Relaxed);
         if playing {
-            if self.cfg.theme.show_viz || self.cfg.theme.beat_ui || self.fs_viz || self.ipc.as_ref().map(|i| i.has_subscribers()).unwrap_or(false) {
+            if self.cfg.theme.show_viz || self.cfg.theme.beat_ui || self.fs_viz || self.ipc.as_ref().map(|i| i.has_bar_subscribers()).unwrap_or(false) {
                 if let Some((snap, sr)) = self.with_player(|p| p.snapshot()) {
                     self.analyzer.update(&snap, sr);
                     viz2::feed(&snap, self.fx.beat, col(self.fx.second));

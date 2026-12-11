@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Toggle Mutube as a scratchpad on Hyprland's special workspace "mutube" (starts it first if needed).
+# Needs the optional "mutube-scratch" window rule from ~/.config/hypr/mutube.{lua,conf} to be enabled.
+set -u
+
+toggle() {
+    if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua" ]; then
+        hyprctl dispatch 'hl.dsp.workspace.toggle_special("mutube")'   # Lua config (0.55+)
+    else
+        hyprctl dispatch togglespecialworkspace mutube                  # hyprlang config
+    fi
+}
+
+if ! pgrep -x mutube >/dev/null; then
+    setsid -f mutube >/dev/null 2>&1
+    # wait (up to ~8 s) until its window exists, then slide it in
+    for _ in $(seq 1 80); do
+        hyprctl clients 2>/dev/null | grep -q 'class: mutube' && break
+        sleep 0.1
+    done
+fi
+toggle

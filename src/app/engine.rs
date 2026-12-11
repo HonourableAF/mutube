@@ -17,6 +17,11 @@ pub(super) struct AutoState {
     /// Becomes true once we observe the sink non-empty; prevents a false "end" right after start.
     pub ever_live: bool,
     pub volume: f32,
+    /// UI-mirrored transport state, so the background worker can run play / pause / next with the window hidden.
+    pub has_audio: bool,
+    pub paused: bool,
+    /// A track is loading or a seek is in flight (the play button ignores presses meanwhile).
+    pub busy: bool,
     /// Length of the playing track (0 = unknown).
     pub cur_dur: f32,
     pub gapless: bool,
@@ -28,6 +33,9 @@ pub(super) struct AutoState {
     pub preparing: bool,
     /// Bumped whenever a prepared next track is invalidated, so late results from helper threads are dropped.
     pub token: u64,
+    /// The track the UI is actually playing (it need not be in the queue), and the queue index at that moment.
+    pub cur: Option<Track>,
+    pub cur_at: Option<usize>,
 }
 
 impl AutoState {
@@ -42,6 +50,9 @@ impl AutoState {
             armed: false,
             ever_live: false,
             volume: cfg.volume,
+            has_audio: false,
+            paused: false,
+            busy: false,
             cur_dur: 0.0,
             gapless: cfg.gapless,
             crossfade: cfg.crossfade,
@@ -49,7 +60,18 @@ impl AutoState {
             ready: None,
             preparing: false,
             token: 0,
+            cur: None,
+            cur_at: None,
         }
+    }
+
+    /// The playing track: the UI's own if the queue has not moved on since (a track started from search or the
+    /// library is not in the queue), else the queue entry (a hidden next / prev changed the index).
+    pub fn current_track(&self) -> Option<Track> {
+        if self.cur.is_some() && self.idx == self.cur_at {
+            return self.cur.clone();
+        }
+        self.idx.and_then(|i| self.queue.get(i).cloned())
     }
 
     /// Which queue index follows the current one (same rules as the manual Next button).
@@ -147,7 +169,7 @@ pub(super) fn spawn(
                         st.ever_live = true;
                         let gen = st.play_gen;
                         drop(st);
-                        let _ = tx.send(Msg::AutoAdvanced { gen, idx: j, track });
+                        let _ = tx.send(Msg::AutoAdvanced { gen, idx: j, track, back: false });
                         ctx.request_repaint();
                         continue;
                     }
@@ -254,7 +276,7 @@ pub(super) fn spawn(
                                 s.ever_live = false;
                             }
                         }
-                        let _ = tx.send(Msg::AutoAdvanced { gen: new_gen, idx: j, track });
+                        let _ = tx.send(Msg::AutoAdvanced { gen: new_gen, idx: j, track, back: false });
                     } else {
                         let _ = tx.send(Msg::AutoStopped { gen: new_gen });
                     }

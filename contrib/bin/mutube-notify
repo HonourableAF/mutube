@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Desktop notification with cover art on every track change (works with Noctalia's / mako's / dunst's notifications).
+# Needs: jq, notify-send (libnotify). Autostart it, e.g.  exec-once = mutube-notify   /   hl.exec_cmd("mutube-notify")
+set -u
+command -v jq >/dev/null          || { echo "mutube-notify: jq is required" >&2; exit 1; }
+command -v notify-send >/dev/null || { echo "mutube-notify: notify-send (libnotify) is required" >&2; exit 1; }
+
+last=""
+while true; do
+    # state-only stream: no 30 fps spectrum bars
+    mutube --watch-state 2>/dev/null | while IFS= read -r line; do
+        IFS=$'\x1f' read -r state uid title artist cover < <(
+            jq -r '[.state, (.uid // ""), (.title // ""), (.artist // ""), (.cover // "")] | join("\u001f")' <<<"$line" 2>/dev/null
+        )
+        [ "${state:-}" = "playing" ] || continue
+        [ -n "${uid:-}" ] && [ "$uid" != "$last" ] || continue
+        last="$uid"
+        args=(-a Mutube -h string:x-canonical-private-synchronous:mutube)
+        [ -n "${cover:-}" ] && [ -f "$cover" ] && args+=(-i "$cover")
+        notify-send "${args[@]}" "${title:-Unknown title}" "${artist:-}"
+    done
+    sleep 2   # mutube not running (or quit): wait and reconnect
+done
