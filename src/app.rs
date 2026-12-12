@@ -298,6 +298,11 @@ pub struct App {
     ui_beat: Arc<Mutex<Instant>>,
     /// (track uid, cover url) the UI last gave MPRIS, so the background fallback can reuse a local cover.
     cover_hint: Arc<Mutex<(String, String)>>,
+    /// Text fetched from the system clipboard by a background `wl-paste` (taken by the next frame).
+    clip_in: Arc<Mutex<Option<String>>>,
+    /// The clipboard text Mutube last synced in either direction, so the two sides do not echo each other.
+    clip_last: Arc<Mutex<String>>,
+    clip_synced: Instant,
 
     /// Background watchdog flag (also used to arm auto-advance).
     wake_playing: Arc<AtomicBool>,
@@ -436,6 +441,9 @@ impl App {
             media_pos_at: Instant::now(),
             ui_beat: Arc::new(Mutex::new(Instant::now())),
             cover_hint: Arc::new(Mutex::new((String::new(), String::new()))),
+            clip_in: Arc::new(Mutex::new(None)),
+            clip_last: Arc::new(Mutex::new(String::new())),
+            clip_synced: Instant::now() - Duration::from_secs(5),
             wake_playing: Arc::new(AtomicBool::new(false)),
             hub: None,
             auto: auto0,
@@ -474,6 +482,7 @@ impl App {
         engine::spawn(app.ctx.clone(), app.wake_playing.clone(), app.auto.clone(), app.player.clone(), app.tx.clone(), app.live.clone(), app.ffmpeg_ok, app.yt_ok);
         app.rebuild_groups();
         app.push_dsp();
+        cc.egui_ctx.add_plugin(crate::clip::CopyOut { last: app.clip_last.clone() });
         app.init_integrations(&cc.egui_ctx);
         if app.library.is_empty() {
             app.start_scan();
@@ -2365,17 +2374,43 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Ctrl+V pressed but egui got no paste text (its clipboard is unavailable): fetch it with wl-paste
-        let ctrl_v = ctx.input(|i| {
-            let key = i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift)
-            });
-            key && !i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))
+        // egui handles Ctrl+C / Ctrl+V itself and only talks to its own clipboard, which is not the system one when
+        // egui's Wayland clipboard backend is unavailable. So mirror the system clipboard into egui's whenever the
+        // window gains focus (copying in another app always means focus moved away and came back).
+        let (focus_in, pressed) = ctx.input(|i| {
+            (
+                i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))),
+                i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })),
+            )
         });
-        if ctrl_v {
-            if let Some(text) = crate::clip::paste() {
-                crate::debug_log(|| "clipboard: pasted through wl-paste".into());
-                ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+        // also on a click (at most once a second), in case the focus event does not arrive
+        if focus_in || (pressed && self.clip_synced.elapsed() >= Duration::from_secs(1)) {
+            crate::debug_log(|| format!("clipboard: syncing from the system clipboard ({})", if focus_in { "window focused" } else { "click" }));
+            self.clip_synced = Instant::now();
+            let slot = self.clip_in.clone();
+            let repaint = ctx.clone();
+            std::thread::spawn(move || {
+                if let Some(text) = crate::clip::paste() {
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(text);
+                    }
+                    repaint.request_repaint();
+                }
+            });
+        }
+        let incoming = self.clip_in.lock().ok().and_then(|mut g| g.take());
+        if let Some(text) = incoming {
+            let changed = {
+                let mut last = self.clip_last.lock().unwrap_or_else(|e| e.into_inner());
+                let changed = *last != text;
+                if changed {
+                    *last = text.clone();
+                }
+                changed
+            };
+            if changed {
+                crate::debug_log(|| format!("clipboard: loaded {} bytes from the system clipboard", text.len()));
+                ctx.copy_text(text); // lands in egui's clipboard, so the next Ctrl+V pastes it
             }
         }
         self.thumbs.poll();
@@ -2420,17 +2455,6 @@ impl eframe::App for App {
         self.ui_fullscreen(&ctx);
         self.ui_toasts(&ctx);
         self.ui_palette(&ctx);
-        // anything copied this frame (text fields, "Export theme", ...) also goes out through wl-copy
-        let copied: Vec<String> = ctx.output(|o| {
-            o.commands
-                .iter()
-                .filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
-                .collect()
-        });
-        for t in copied {
-            crate::debug_log(|| "clipboard: copying through wl-copy".into());
-            crate::clip::copy(&t);
-        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
