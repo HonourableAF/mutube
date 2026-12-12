@@ -2365,6 +2365,19 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Ctrl+V pressed but egui got no paste text (its clipboard is unavailable): fetch it with wl-paste
+        let ctrl_v = ctx.input(|i| {
+            let key = i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::V, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift)
+            });
+            key && !i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))
+        });
+        if ctrl_v {
+            if let Some(text) = crate::clip::paste() {
+                crate::debug_log(|| "clipboard: pasted through wl-paste".into());
+                ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+            }
+        }
         self.thumbs.poll();
         self.poll_msgs();
         self.tick(&ctx);
@@ -2407,6 +2420,17 @@ impl eframe::App for App {
         self.ui_fullscreen(&ctx);
         self.ui_toasts(&ctx);
         self.ui_palette(&ctx);
+        // anything copied this frame (text fields, "Export theme", ...) also goes out through wl-copy
+        let copied: Vec<String> = ctx.output(|o| {
+            o.commands
+                .iter()
+                .filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+                .collect()
+        });
+        for t in copied {
+            crate::debug_log(|| "clipboard: copying through wl-copy".into());
+            crate::clip::copy(&t);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

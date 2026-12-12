@@ -1,4 +1,5 @@
 mod app;
+mod clip;
 mod dsp;
 mod fonts;
 mod fuzzy;

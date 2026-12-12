@@ -8,7 +8,7 @@ controls that keep working while the window sits on another workspace.
 
 ## Install (Arch / EndeavourOS)
 
-    sudo pacman -S --needed rust pkgconf alsa-lib base-devel ffmpeg yt-dlp jq libnotify
+    sudo pacman -S --needed rust pkgconf alsa-lib base-devel ffmpeg yt-dlp wl-clipboard jq libnotify
     ./install.sh
 
 `install.sh` builds the release binary, installs the launcher entry and helper scripts into `~/.local`, and writes a
@@ -80,6 +80,10 @@ cover, duration and a live position.
 
 `$XDG_RUNTIME_DIR/mutube/now.json` always holds the current track, cover path and accent colour, if you want a
 script to follow it.
+
+## Clipboard
+
+Copy and paste with other apps go through `wl-clipboard` (`wl-copy` / `wl-paste`), so it has to be installed.
 
 ## Tips
 

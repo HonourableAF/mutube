@@ -27,6 +27,7 @@ fi
 # ---- runtime tools (optional, but YouTube and some formats need them) --------------------------------------------
 command -v ffmpeg >/dev/null || warn "ffmpeg not found - YouTube playback and some formats need it:  sudo pacman -S ffmpeg"
 command -v yt-dlp >/dev/null || warn "yt-dlp not found - YouTube needs it:  sudo pacman -S yt-dlp"
+command -v wl-copy >/dev/null || warn "wl-clipboard not found - copy/paste to and from other apps needs it:  sudo pacman -S wl-clipboard"
 command -v jq     >/dev/null || warn "jq not found - only needed for contrib/bin/mutube-notify:  sudo pacman -S jq"
 
 say "Building release binary"
