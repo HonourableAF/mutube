@@ -111,7 +111,7 @@ impl Fx {
         self.bd_prev = self.bd_cur.take();
         self.bd_cur = tex;
         self.bd_key = key.to_string();
-        self.bd_t = if self.bd_prev.is_some() { 0.0 } else { 0.0 };
+        self.bd_t = 0.0;
     }
 
     pub fn tab_changed(&mut self) {

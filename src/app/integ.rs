@@ -45,9 +45,38 @@ impl App {
     /// Mirror YouTube settings into the global state used by the background threads.
     pub(super) fn apply_yt_settings(&mut self) {
         youtube::QUALITY.store(self.cfg.yt_quality, Ordering::Relaxed);
-        youtube::set_cookies(&self.cfg.yt_cookies);
+        youtube::set_ytdlp_options(&self.cfg.yt_args, self.cfg.yt_ipv4);
         youtube::set_backend(youtube::Backend { kind: self.cfg.yt_backend, instance: self.cfg.yt_instance.clone() });
         self.yt_ok = youtube::available();
+    }
+
+    pub(super) fn is_kept(&self, id: &str) -> bool {
+        self.cfg.kept.iter().any(|k| k == id)
+    }
+
+    /// Download the official yt-dlp (it bundles the YouTube challenge solver) in the background and use it from then on.
+    pub(super) fn update_ytdlp(&mut self) {
+        if self.ytdlp_busy {
+            return;
+        }
+        self.ytdlp_busy = true;
+        self.toast("Updating yt-dlp…");
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::YtdlpUpdated(youtube::update_ytdlp()));
+            ctx.request_repaint();
+        });
+    }
+
+    /// After a YouTube "login check" error: refresh yt-dlp once per session (unless it was updated a moment ago).
+    pub(super) fn on_stream_error(&mut self, err: &str) {
+        let l = err.to_lowercase();
+        let login_check = l.contains("not a bot") || l.contains("sign in to confirm");
+        let stale = youtube::managed_ytdlp_age().map(|a| a.as_secs() > 6 * 3600).unwrap_or(true);
+        if login_check && stale && !self.ytdlp_auto_tried && !self.ytdlp_busy {
+            self.ytdlp_auto_tried = true;
+            self.update_ytdlp();
+        }
     }
 
     /// Keep this track permanently (downloads it into the kept folder with progress), or release it.
@@ -71,7 +100,7 @@ impl App {
                 return;
             }
         }
-        if !youtube::ytdlp_present_pub() {
+        if !youtube::ytdlp_present() {
             self.toast("Keeping tracks offline needs yt-dlp");
             return;
         }
@@ -115,7 +144,7 @@ impl Live {
         if gen != self.gen || key != self.key {
             self.gen = gen;
             self.key = key;
-            self.tracker = track.map(|t| scrobble::Tracker::new(t.duration, scrobble::unix_now()));
+            self.tracker = track.map(|t| scrobble::Tracker::new(t.duration, scrobble::now_ts()));
             if let (Some(t), true) = (track, self.scrobble_on) {
                 self.scrobbler.now_playing(meta(t));
             }
@@ -146,7 +175,7 @@ impl Live {
         let Some(w) = &self.discord else { return };
         match track.filter(|_| playing) {
             Some(t) => {
-                let start = scrobble::unix_now().saturating_sub(pos as u64);
+                let start = scrobble::now_ts().saturating_sub(pos as u64);
                 w.set(Some(discord::Activity {
                     title: t.title.clone(),
                     artist: t.artist.clone(),

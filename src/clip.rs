@@ -1,8 +1,9 @@
 //! Wayland clipboard fallback.
 //!
 //! egui's built-in clipboard goes through `arboard`, which silently does nothing on some Wayland setups (copy and
-//! paste then fail in both directions). `wl-clipboard` (`wl-copy` / `wl-paste`) is the reliable route, so the UI
-//! also copies through it, and pastes through it when Ctrl+V did not bring any text.
+//! paste then fail in both directions). `wl-clipboard` (`wl-copy` / `wl-paste`) is the reliable route: everything
+//! egui copies is also sent through `wl-copy`, and the system clipboard is mirrored into egui's own whenever the
+//! window gains focus, so a plain Ctrl+V pastes what was copied in another app.
 
 use eframe::egui;
 use std::io::Write;
@@ -11,13 +12,20 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some()
+/// Only on Wayland, and not on GNOME: its compositor has no data-control protocol, so `wl-copy` / `wl-paste` would
+/// have to flash a window to work, and egui's own clipboard is the better choice there. On X11 egui's own clipboard
+/// works. `MUTUBE_NO_WL_CLIPBOARD=1` switches the fallback off.
+pub fn enabled() -> bool {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("MUTUBE_NO_WL_CLIPBOARD").is_some() {
+        return false;
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    !(desktop.contains("gnome") || desktop.contains("ubuntu"))
 }
 
 /// Put `text` on the clipboard with `wl-copy` (it forks into the background to serve the selection).
 pub fn copy(text: &str) {
-    if !wayland() || text.is_empty() {
+    if !enabled() || text.is_empty() {
         return;
     }
     let spawned = Command::new("wl-copy")
@@ -40,7 +48,7 @@ pub fn copy(text: &str) {
 
 /// Current clipboard text via `wl-paste`, or None (empty, not text, tool missing, or no answer within 400 ms).
 pub fn paste() -> Option<String> {
-    if !wayland() {
+    if !enabled() {
         return None;
     }
     let (tx, rx) = channel();

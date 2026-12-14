@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove Mutube (leaves your config, playlists and caches alone).
+# Remove Mutube (leaves your settings, playlists, kept songs and caches alone).
 set -euo pipefail
 HYPR_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 
@@ -12,5 +12,7 @@ rm -fv "$HOME/.local/bin/mutube" \
 
 command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
 
-echo "Removed. If you added the dofile(...) / source = ... line for mutube to your Hyprland config, delete it too."
-echo "Config/playlists are still in ~/.config/mutube and caches in ~/.cache/mutube."
+echo "Removed."
+echo "If you added a mutube line to your Hyprland / sway / i3 config, delete it too."
+echo "Still on disk: settings and playlists in ~/.config/mutube, caches in ~/.cache/mutube,"
+echo "kept songs and the downloaded yt-dlp in ~/.local/share/mutube."

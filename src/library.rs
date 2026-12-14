@@ -30,6 +30,10 @@ pub struct Track {
     /// File modification time (unix secs) - lets a rescan skip files that did not change.
     #[serde(default)]
     pub mtime: u64,
+    /// Fingerprint of the embedded cover picture: 0 = not examined yet (older library: rescan), 1 = the file has no
+    /// embedded picture, anything else identifies the picture. Songs share a cover only when this matches.
+    #[serde(default)]
+    pub art: u64,
 }
 
 impl Track {
@@ -50,14 +54,16 @@ impl Track {
             Source::Youtube(id) => format!("yt:{id}"),
         }
     }
-    /// Thumbnail cache key. Local tracks share art per album folder.
+    /// Thumbnail cache key. Songs share a cover only when it really is the same picture: the same embedded art, or
+    /// (no embedded art) the same folder's `cover.jpg`. The album tag is NOT used: downloaders give a whole playlist
+    /// one album name, and everything in it would show the first cover.
     pub fn thumb_key(&self) -> String {
         match &self.source {
-            Source::Local(p) => format!(
-                "cov:{}|{}",
-                p.parent().map(|x| x.display().to_string()).unwrap_or_default(),
-                self.album
-            ),
+            Source::Local(p) => match self.art {
+                0 => format!("cov:f:{}", p.display()), // not examined yet: never share
+                1 => format!("cov:d:{}", p.parent().map(|x| x.display().to_string()).unwrap_or_default()),
+                a => format!("cov:a:{a:x}"),
+            },
             Source::Youtube(id) => format!("yt:{id}"),
         }
     }
@@ -98,9 +104,11 @@ fn read_track(path: &Path) -> Track {
         no: 0,
         disc: 0,
         mtime: 0,
+        art: 1,
     };
     if let Ok(tagged) = lofty::read_from_path(path) {
         t.duration = tagged.properties().duration().as_secs_f32();
+        t.art = embedded_picture(&tagged).map(|b| art_id(&b)).unwrap_or(1);
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(x) = tag.title() {
                 if !x.trim().is_empty() {
@@ -172,7 +180,7 @@ pub fn scan(dirs: Vec<PathBuf>, old: Vec<Track>, prog: std::sync::Arc<ScanProgre
                 let Some(p) = paths.get(i) else { break };
                 let m = mtime_of(p);
                 let t = match known.get(p) {
-                    Some(t) if t.mtime == m && m != 0 => t.clone(),
+                    Some(t) if t.mtime == m && m != 0 && t.art != 0 => t.clone(),
                     _ => {
                         let mut t = read_track(p);
                         t.mtime = m;
@@ -191,11 +199,75 @@ pub fn scan(dirs: Vec<PathBuf>, old: Vec<Track>, prog: std::sync::Arc<ScanProgre
     let _ = tx.send(v.into_iter().map(|x| x.1).collect());
 }
 
-/// Embedded cover art bytes (first picture) for a local file.
+/// Cover art for a local file: the embedded picture (front cover preferred), else an image in the album folder
+/// (cover.jpg, folder.png, front.jpg, albumart*.jpg ...), which is how most ripped or downloaded albums ship.
 pub fn cover_bytes(path: &Path) -> Option<Vec<u8>> {
-    let tagged = lofty::read_from_path(path).ok()?;
-    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
-    tag.pictures().first().map(|p| p.data().to_vec())
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        if let Some(b) = embedded_picture(&tagged) {
+            return Some(b);
+        }
+    }
+    folder_cover(path)
+}
+
+/// The embedded picture of a tagged file (front cover preferred, from any of its tags).
+fn embedded_picture<F: TaggedFileExt>(tagged: &F) -> Option<Vec<u8>> {
+    let all: Vec<_> = tagged.tags().iter().flat_map(|t| t.pictures().iter()).collect();
+    let best = all.iter().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront).copied().or_else(|| all.first().copied());
+    best.map(|p| p.data().to_vec())
+}
+
+/// A cheap fingerprint of a picture (FNV-1a over its length and three samples), never 0 or 1.
+fn art_id(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |b: u8| {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for b in (bytes.len() as u64).to_le_bytes() {
+        feed(b);
+    }
+    let mid = bytes.len() / 2;
+    for chunk in [&bytes[..bytes.len().min(2048)], &bytes[mid..(mid + 2048).min(bytes.len())], &bytes[bytes.len().saturating_sub(2048)..]] {
+        for &b in chunk {
+            feed(b);
+        }
+    }
+    h.max(2)
+}
+
+/// A cover image sitting next to the track (or one folder up, for CD1 / CD2 sub-folders).
+fn folder_cover(path: &Path) -> Option<Vec<u8>> {
+    const NAMES: [&str; 8] = ["cover", "folder", "front", "album", "albumart", "albumartsmall", "artwork", "thumb"];
+    const EXTS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+    let dir = path.parent()?;
+    for d in [Some(dir), dir.parent()].into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(d) else { continue };
+        let mut best: Option<(usize, PathBuf)> = None;
+        for e in entries.flatten() {
+            let p = e.path();
+            let (Some(stem), Some(ext)) = (p.file_stem().and_then(|s| s.to_str()), p.extension().and_then(|s| s.to_str())) else { continue };
+            let (stem, ext) = (stem.to_lowercase(), ext.to_lowercase());
+            if !EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            // lower rank = better: exact names first, then names that merely start with one (albumart_{GUID}_Large)
+            let rank = NAMES.iter().position(|n| stem == *n).or_else(|| NAMES.iter().position(|n| stem.starts_with(n)).map(|i| i + NAMES.len()));
+            if let Some(r) = rank {
+                if best.as_ref().map(|b| r < b.0).unwrap_or(true) {
+                    best = Some((r, p));
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            if std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) < 16_000_000 {
+                if let Ok(b) = std::fs::read(&p) {
+                    return Some(b);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn config_dir() -> PathBuf {
@@ -220,6 +292,43 @@ pub fn save_library(lib: &[Track]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn songs_with_different_embedded_art_do_not_share_a_cover() {
+        let mk = |name: &str, art: u64| Track {
+            title: name.into(),
+            artist: "A".into(),
+            album: "My playlist #1".into(), // downloaders give a whole playlist one album name
+            duration: 0.0,
+            source: Source::Local(PathBuf::from(format!("/music/{name}.mp3"))),
+            no: 0,
+            disc: 0,
+            mtime: 0,
+            art,
+        };
+        assert_ne!(mk("a", art_id(b"one")).thumb_key(), mk("b", art_id(b"two")).thumb_key());
+        assert_eq!(mk("a", art_id(b"same")).thumb_key(), mk("b", art_id(b"same")).thumb_key());
+        assert_ne!(mk("a", 0).thumb_key(), mk("b", 0).thumb_key()); // not examined yet: never shared
+        assert_eq!(mk("a", 1).thumb_key(), mk("b", 1).thumb_key()); // no embedded art: the folder's image, shared
+        assert!(art_id(b"") >= 2 && art_id(&[7u8; 5000]) >= 2);
+    }
+
+    #[test]
+    fn finds_cover_images_next_to_the_track() {
+        let dir = std::env::temp_dir().join(format!("mutube_cover_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("CD1")).unwrap();
+        std::fs::write(dir.join("Folder.JPG"), b"jpegbytes").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        let track = dir.join("CD1").join("01.flac");
+        // nothing in CD1: the art one folder up is used (multi-disc layouts); names match case-insensitively
+        assert_eq!(folder_cover(&track).as_deref(), Some(&b"jpegbytes"[..]));
+        // an image in the track's own folder wins, and exact names beat prefixes
+        std::fs::write(dir.join("CD1").join("albumart_big.jpg"), b"prefix").unwrap();
+        std::fs::write(dir.join("CD1").join("cover.png"), b"pngbytes").unwrap();
+        assert_eq!(folder_cover(&track).as_deref(), Some(&b"pngbytes"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn scans_wav_and_formats_time() {

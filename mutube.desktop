@@ -10,7 +10,7 @@ Terminal=false
 StartupWMClass=mutube
 StartupNotify=false
 Categories=AudioVideo;Audio;Player;Music;
-Keywords=music;audio;player;youtube;mp3;flac;hyprland;
+Keywords=music;audio;player;youtube;mp3;flac;
 Actions=PlayPause;Next;Previous;
 
 [Desktop Action PlayPause]

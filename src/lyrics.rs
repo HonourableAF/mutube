@@ -72,16 +72,7 @@ pub fn clean_artist(s: &str) -> String {
     s.trim_end_matches(" - Topic").trim_end_matches("VEVO").trim().to_string()
 }
 
-fn enc(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
-            _ => o.push_str(&format!("%{b:02X}")),
-        }
-    }
-    o
-}
+use crate::util::url_enc as enc;
 
 fn cache_path(artist: &str, title: &str) -> PathBuf {
     let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("mutube").join("lyrics");

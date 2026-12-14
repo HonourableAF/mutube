@@ -120,14 +120,14 @@ impl App {
                 let k = 1.0 + 0.015 * beat;
                 let cr = egui::Rect::from_center_size(rect.center(), rect.size() * k);
                 let pc = ui.painter().with_clip_rect(cr);
-                draw_art(&pc, &th, acc, cr, tex.as_ref(), cur.as_ref());
+                draw_art(&pc, &th, cr, tex.as_ref(), cur.as_ref());
                 // dramatic palette gradient over the lower half
                 let low = egui::Rect::from_min_max(egui::pos2(cr.left(), cr.top() + cr.height() * 0.38), cr.max);
                 ui::grad_rect(&pc, low, Color32::TRANSPARENT, ui::with_alpha(dark, 0.94));
                 ui::grad_rect(&pc, egui::Rect::from_min_size(cr.min, vec2(cr.width(), 56.0)), Color32::from_black_alpha(150), Color32::TRANSPARENT);
                 // status tag: dark chip, live square, letter-spaced mono label
                 let live = self.has_audio && !self.paused;
-                let tag = if live { "NOW PLAYING" } else if cur.is_some() { "PAUSED" } else { "IDLE" };
+                let tag = if self.loading.is_some() { "CONNECTING" } else if live { "NOW PLAYING" } else if cur.is_some() { "PAUSED" } else { "IDLE" };
                 let pill = egui::Rect::from_min_size(cr.left_top() + vec2(14.0, 14.0), vec2(112.0 * th.font_scale, 20.0));
                 pc.rect_filled(pill, CornerRadius::ZERO, Color32::from_black_alpha(165));
                 pc.rect_stroke(pill, CornerRadius::ZERO, Stroke::new(1.0, ui::with_alpha(acc, 0.85)), StrokeKind::Inside);
@@ -235,7 +235,7 @@ impl App {
         if n == 0 {
             ui.add_space(6.0);
             ui.label(RichText::new("Nothing queued").size(13.0 * th.font_scale).color(col(th.muted)));
-            ui.label(RichText::new("Right-click a track to add it, or press Q.").size(11.5 * th.font_scale).color(col(th.muted)));
+            ui.label(RichText::new("Right-click a track to add it, or right-click a song.").size(11.5 * th.font_scale).color(col(th.muted)));
             return;
         }
         let row_h = 48.0;
@@ -265,7 +265,7 @@ impl App {
                 let tex = self.thumbs.get(&t);
                 let art = egui::Rect::from_min_size(rect.min + vec2(10.0, 7.0), vec2(34.0, 34.0));
                 let p = &p.with_clip_rect(rect);
-                draw_art(p, th, acc, art, tex.as_ref(), Some(&t));
+                draw_art(p, th, art, tex.as_ref(), Some(&t));
                 // text gets whatever width is left of the thumbnail and the grip, ending in an ellipsis
                 let tw = (rect.width() - 54.0 - 24.0).max(40.0);
                 let tc = ui::with_alpha(col(th.text), al);
@@ -489,7 +489,7 @@ impl App {
             for i in 1..=4 {
                 p.rect_filled(c.expand(i as f32 * 7.0), CornerRadius::ZERO, ui::with_alpha(acc, (0.06 + 0.06 * beat) * (5 - i) as f32 / 4.0));
             }
-            draw_art(&p, &th, acc, c, tex.as_ref(), cur.as_ref());
+            draw_art(&p, &th, c, tex.as_ref(), cur.as_ref());
             ui::ticks(&p, c.expand(8.0), 14.0, Stroke::new(1.5, acc));
             if let Some(t) = &cur {
                 let x = c.right() + 24.0;

@@ -18,16 +18,7 @@ fn get_json(url: &str) -> Result<Value, String> {
     serde_json::from_str(&body).map_err(|e| format!("instance sent invalid JSON ({e})"))
 }
 
-fn enc(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
-            _ => o.push_str(&format!("%{b:02X}")),
-        }
-    }
-    o
-}
+use crate::util::url_enc as enc;
 
 fn base(inst: &str) -> String {
     inst.trim().trim_end_matches('/').to_string()
@@ -37,7 +28,7 @@ fn mk(id: &str, title: &str, artist: &str, dur: f64) -> Option<Track> {
     if id.len() != 11 || title.is_empty() {
         return None;
     }
-    Some(Track { title: title.into(), artist: artist.trim_end_matches(" - Topic").into(), album: "YouTube".into(), duration: dur as f32, source: Source::Youtube(id.into()), no: 0, disc: 0, mtime: 0 })
+    Some(Track { title: title.into(), artist: artist.trim_end_matches(" - Topic").into(), album: "YouTube".into(), duration: dur as f32, source: Source::Youtube(id.into()), no: 0, disc: 0, mtime: 0, art: 0 })
 }
 
 pub fn parse_invidious_list(v: &Value) -> Vec<Track> {

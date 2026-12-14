@@ -101,6 +101,7 @@ mod tests {
             no,
             disc: 1,
             mtime: 0,
+            art: 1,
         }
     }
 

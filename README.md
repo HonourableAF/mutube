@@ -1,40 +1,86 @@
 # Mutube
 
-A minimal, themeable music player for Hyprland, written in Rust. Local library plus YouTube, with thumbnails,
-playlists, equaliser, visualiser, lyrics, scrobbling, Discord presence and full MPRIS support.
+A minimal, themeable music player for Linux, written in Rust. Local library plus YouTube, with cover art, playlists,
+equaliser, visualiser, lyrics, scrobbling (Last.fm, ListenBrainz), Discord presence and full MPRIS support.
 
-It is built for Wayland and for tiling setups: no client-side title bar, a status-bar-friendly CLI, and playback
-controls that keep working while the window sits on another workspace.
+It runs on **Wayland and X11** and is meant for **any Arch Linux desktop**: GNOME, KDE Plasma, Xfce, Cinnamon, MATE,
+LXQt, Budgie, and tiling setups such as Hyprland, sway, niri, i3 and river. It picks the right window frame for
+each (a normal title bar on regular desktops, none on tiling compositors), and media keys, shell media widgets and
+`playerctl` work everywhere through MPRIS.
 
-## Install (Arch / EndeavourOS)
+> Developed and tested on Hyprland with the Noctalia shell. Other desktops are expected to work but are less tested:
+> if something misbehaves on yours, please open an issue.
 
-    sudo pacman -S --needed rust pkgconf alsa-lib base-devel ffmpeg yt-dlp wl-clipboard jq libnotify
+## Install (Arch Linux)
+
+**As a package (recommended):**
+
+    cd packaging/arch
+    makepkg -si
+
+**Or straight from the source tree, for your user only (no root):**
+
+    sudo pacman -S --needed rust pkgconf alsa-lib base-devel
     ./install.sh
 
-`install.sh` builds the release binary, installs the launcher entry and helper scripts into `~/.local`, and writes a
-Hyprland snippet to `~/.config/hypr/` (`mutube.lua` for the Lua config, `mutube.conf` for the hyprlang one).
-**It never edits your own config.** It prints the one line to add:
+`install.sh` warns about anything missing and never edits your own configuration. Remove it with `./uninstall.sh`.
 
-    -- hyprland.lua
-    dofile(os.getenv("HOME") .. "/.config/hypr/mutube.lua")
+### Runtime requirements
 
-    # hyprland.conf
-    source = ~/.config/hypr/mutube.conf
+| Package | Needed for |
+|---|---|
+| `alsa-lib` (+ `pipewire-alsa` or `pulseaudio-alsa` for sound) | playback |
+| `ffmpeg` | YouTube streaming, extra formats |
+| `yt-dlp` | YouTube search and playback (Settings can also download its own up-to-date copy) |
+| `deno` (or `nodejs`) | **YouTube now requires a JavaScript runtime**; without one yt-dlp fails with "Sign in to confirm you're not a bot" |
+| `wl-clipboard` | copy/paste with other apps on Wayland (not needed on GNOME or X11) |
+| `libnotify`, `jq` | optional `mutube-notify` |
 
-The snippet floats and centres the window at 1280x800 and adds `SUPER+ALT` transport binds
-(space = play/pause, left/right = previous/next, up/down = volume). Your normal media keys (XF86Audio*) work
-through MPRIS without any config.
+    sudo pacman -S --needed ffmpeg yt-dlp deno wl-clipboard
 
-Remove everything with `./uninstall.sh`.
+## Desktop notes
+
+* **GNOME / KDE / Xfce / Cinnamon / MATE ...**: nothing to configure. Media keys work through MPRIS, and the window
+  gets a normal title bar. Set `MUTUBE_DECORATIONS=0` if you do not want one.
+* **Hyprland**: `install.sh` writes `~/.config/hypr/mutube.lua` (Lua config) or `mutube.conf` (hyprlang) and prints
+  the one line that loads it. It floats the window and adds `SUPER+ALT` transport binds. An optional scratchpad
+  (`mutube-scratch`) is described inside the snippet.
+* **sway / i3**: copy what you want from `contrib/sway/mutube.conf` (window rule and key binds).
+* **niri, river, bspwm, ...**: no title bar is drawn; use your compositor's window rules to float the window if you
+  like. `MUTUBE_MIN_SIZE=900x560 mutube` lets it sit in a half-screen tile.
+
+## YouTube troubleshooting
+
+**"Sign in to confirm you're not a bot"** (the login check) is almost always one of these:
+
+1. **No JavaScript runtime.** Install one: `sudo pacman -S deno`, then restart Mutube. The sidebar shows a
+   `js runtime` indicator.
+2. **yt-dlp is out of date.** YouTube changes constantly. Settings > YouTube > **Update yt-dlp** downloads the
+   official build into `~/.local/share/mutube/bin` (no root) and uses it from then on. Mutube also does this once
+   automatically the first time it sees the login check.
+3. **IPv6.** YouTube distrusts many IPv6 addresses. **Force IPv4** (on by default) fixes this for most people.
+4. **Still blocked?** *Extra yt-dlp arguments* lets you add anything, for example
+   `--cookies-from-browser firefox` or `--extractor-args "youtube:player_client=tv"`.
+
+## Cover art
+
+* **Local files**: the embedded picture (front cover preferred), else an image in the album folder
+  (`cover.jpg`, `folder.png`, `front.jpg`, `albumart*.jpg`, ...; also one folder up for `CD1/CD2` layouts).
+* **YouTube**: downloaded with retries, a second image host and an IPv4 fallback, so a slow or flaky network no
+  longer leaves a cover blank for the whole session.
+
+## Scrobbling and Discord
+
+Settings > *Scrobbling & Presence*: paste a ListenBrainz token, connect Last.fm (API key + secret from
+last.fm/api/account/create, then your login, which is not stored), and enter a Discord application ID.
 
 ## Works while hidden
 
-Mutube keeps responding when its window is on another workspace or a scratchpad, where Wayland compositors stop
-sending frames. Play, pause, next, previous and seeking from a shell media widget (Noctalia and similar), media
-keys, `playerctl` or the CLI all work without bringing the window up. A background fallback keeps the
-widget's track, play state, cover and position correct meanwhile.
-
-Seeking inside a streamed YouTube track while hidden reconnects the stream, so it takes a second or two.
+Mutube keeps responding when its window is on another workspace or a scratchpad, where compositors stop sending
+frames. Play, pause, next, previous and seeking from a shell media widget, media keys, `playerctl` or the CLI all work
+without bringing the window up. A background fallback keeps the widget's track, play state, cover and position
+correct meanwhile. Seeking inside a streamed YouTube track while hidden reconnects the stream, so it takes a second or
+two.
 
 ## CLI
 
@@ -49,20 +95,14 @@ Seeking inside a streamed YouTube track while hidden reconnects the stream, so i
 
 ## Helpers
 
-* `mutube-notify` - track-change notifications with cover art. Needs `jq` and `libnotify`. Autostart it:
-
-      -- hyprland.lua
-      hl.on("hyprland.start", function() hl.exec_cmd("mutube-notify") end)
-
-      # hyprland.conf
-      exec-once = mutube-notify
-
-* `mutube-scratch` - optional scratchpad: Mutube on a hidden special workspace, one key to show and hide it,
-  started automatically. Enable the commented-out blocks in the Hyprland snippet to use it.
+* `mutube-notify`: track-change notifications with cover art. Needs `jq` and `libnotify`. Start it from your
+  session, for example `exec-once = mutube-notify` (Hyprland), `exec mutube-notify` (sway / i3), or as a GNOME / KDE
+  autostart entry.
+* `mutube-scratch` (Hyprland): optional scratchpad on a special workspace.
 
 ## Status bars
 
-`mutube --waybar` prints JSON for any bar that reads it (CSS classes `playing`, `paused`, `stopped`). Waybar example:
+`mutube --waybar` prints JSON for any bar that reads it (CSS classes `playing`, `paused`, `stopped`). Waybar:
 
     "custom/mutube": {
         "exec": "mutube --waybar",
@@ -75,18 +115,19 @@ Seeking inside a streamed YouTube track while hidden reconnects the stream, so i
         "max-length": 48
     }
 
-Shells with a built-in MPRIS widget (Noctalia and others) need no setup: Mutube publishes title, artist, album,
-cover, duration and a live position.
+Shells with a built-in MPRIS widget (GNOME, KDE, Noctalia and others) need no setup: Mutube publishes title,
+artist, album, cover, duration and a live position. `$XDG_RUNTIME_DIR/mutube/now.json` always holds the current
+track, cover path and accent colour, if you want a script to follow it.
 
-`$XDG_RUNTIME_DIR/mutube/now.json` always holds the current track, cover path and accent colour, if you want a
-script to follow it.
+## Environment variables
 
-## Clipboard
+| Variable | Effect |
+|---|---|
+| `MUTUBE_DEBUG=1` | print media-key, MPRIS, clipboard and hidden-window activity to the terminal |
+| `MUTUBE_MIN_SIZE=900x560` | lower the minimum window size (half-screen tiles) |
+| `MUTUBE_DECORATIONS=0` or `1` | force the title bar off or on |
+| `MUTUBE_NO_WL_CLIPBOARD=1` | do not use `wl-copy` / `wl-paste` |
+| `MUTUBE_YTDLP=/path/to/yt-dlp` | use this yt-dlp binary |
 
-Copy and paste with other apps go through `wl-clipboard` (`wl-copy` / `wl-paste`), so it has to be installed.
-
-## Tips
-
-* `MUTUBE_MIN_SIZE=900x560 mutube` lowers the minimum window size so Mutube fits a half-screen tile.
-* `MUTUBE_DEBUG=1 mutube` prints media-key, MPRIS and hidden-window activity to the terminal.
-* Config, playlists and state live in `~/.config/mutube`; caches in `~/.cache/mutube`.
+Settings and playlists live in `~/.config/mutube`, caches in `~/.cache/mutube`, kept songs in
+`~/.local/share/mutube`.

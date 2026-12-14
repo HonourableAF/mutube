@@ -52,10 +52,6 @@ impl DspShared {
         self.master_secs.store(secs.max(0.0).to_bits(), Relaxed);
         self.master_target.store(target.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
-    #[allow(dead_code)]
-    pub fn master_target(&self) -> f32 {
-        fl(&self.master_target)
-    }
 
     pub fn set(&self, eq_on: bool, level_on: bool, gains: &[f32; 10], preamp: f32) {
         self.eq_on.store(eq_on, Relaxed);

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
@@ -14,7 +14,8 @@ use crate::theme::Rgb;
 use crate::youtube;
 
 enum Src {
-    Url(String),
+    /// Candidate URLs, best first.
+    Url(Vec<String>),
     Cover(PathBuf),
 }
 struct Req {
@@ -75,6 +76,10 @@ pub enum Thumb {
 
 pub struct Thumbs {
     map: HashMap<String, Thumb>,
+    /// When and how often a download failed, so a network hiccup is retried instead of leaving the cover blank.
+    fails: HashMap<String, (Instant, u8)>,
+    /// Saved artwork paths already found (looked up every frame for MPRIS / the feed).
+    found: std::cell::RefCell<HashMap<String, PathBuf>>,
     tx: Sender<Req>,
     rx: Receiver<Res>,
     ctx: Context,
@@ -91,8 +96,17 @@ impl Thumbs {
             let tx = res_tx.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
+                // a short connect timeout, so an unreachable address fails over quickly; the second agent only uses IPv4,
+                // for networks where IPv6 is advertised but does not work
                 let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(15)))
+                    .timeout_global(Some(Duration::from_secs(20)))
+                    .timeout_connect(Some(Duration::from_secs(6)))
+                    .build()
+                    .into();
+                let agent_v4: ureq::Agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(20)))
+                    .timeout_connect(Some(Duration::from_secs(6)))
+                    .ip_family(ureq::config::IpFamily::Ipv4Only)
                     .build()
                     .into();
                 loop {
@@ -101,24 +115,26 @@ impl Thumbs {
                         Err(_) => break,
                     };
                     let Ok(job) = job else { break };
-                    let bytes = match &job.src {
-                        Src::Url(u) => agent
-                            .get(u)
-                            .call()
-                            .ok()
-                            .and_then(|mut r| r.body_mut().read_to_vec().ok()),
-                        Src::Cover(p) => cover_bytes(p),
+                    let (bytes, img) = match &job.src {
+                        Src::Url(urls) => match fetch_decode(&agent, urls).or_else(|| fetch_decode(&agent_v4, urls)) {
+                            Some((b, d)) => (Some(b), Some(d)),
+                            None => (None, None),
+                        },
+                        Src::Cover(p) => {
+                            let b = cover_bytes(p);
+                            let d = b.as_deref().and_then(decode);
+                            (b, d)
+                        }
                     };
-                    if let Some(b) = &bytes {
-                        save_cover(&job.key, b);
+                    if let (Some(b), Some(_)) = (&bytes, &img) {
+                        save_cover(&job.key, b); // only real images: the saved file is also what MPRIS shows
                     }
-                    let img = bytes.and_then(|b| decode(&b));
                     let _ = tx.send(Res { key: job.key, img });
                     ctx.request_repaint();
                 }
             });
         }
-        Self { map: HashMap::new(), tx: req_tx, rx: res_rx, ctx: ctx.clone(), frame: 0 }
+        Self { map: HashMap::new(), fails: HashMap::new(), found: Default::default(), tx: req_tx, rx: res_rx, ctx: ctx.clone(), frame: 0 }
     }
 
     /// Call once per frame: uploads finished textures, evicts old ones.
@@ -134,6 +150,12 @@ impl Thumbs {
                 },
                 None => Thumb::Failed,
             };
+            if matches!(t, Thumb::Failed) {
+                let n = self.fails.get(&r.key).map(|f| f.1).unwrap_or(0) + 1;
+                self.fails.insert(r.key.clone(), (Instant::now(), n));
+            } else {
+                self.fails.remove(&r.key);
+            }
             self.map.insert(r.key, t);
         }
         let ready = self.map.values().filter(|t| matches!(t, Thumb::Ready { .. })).count();
@@ -156,28 +178,52 @@ impl Thumbs {
     /// Texture for a track (None while loading / when it has no art). Queues the load on first ask.
     pub fn get(&mut self, t: &Track) -> Option<TextureHandle> {
         let key = t.thumb_key();
-        match self.map.get_mut(&key) {
-            Some(Thumb::Ready { tex, used, .. }) => {
-                *used = self.frame;
-                Some(tex.clone())
+        if let Some(Thumb::Ready { tex, used, .. }) = self.map.get_mut(&key) {
+            *used = self.frame;
+            return Some(tex.clone());
+        }
+        match self.map.get(&key).map(|th| matches!(th, Thumb::Failed)) {
+            Some(true) => {
+                // a network hiccup must not leave a cover blank for the whole session: retry a few times, backing off
+                let retry = matches!(t.source, Source::Youtube(_))
+                    && self.fails.get(&key).map(|(at, n)| *n < 4 && at.elapsed() >= Duration::from_secs(10 * *n as u64)).unwrap_or(false);
+                if retry {
+                    self.map.insert(key.clone(), Thumb::Loading);
+                    self.queue(key, t);
+                }
+                None
             }
-            Some(_) => None,
+            Some(false) => None,
             None => {
                 self.map.insert(key.clone(), Thumb::Loading);
-                let src = match &t.source {
-                    Source::Youtube(id) => Src::Url(youtube::thumb_url(id)),
-                    Source::Local(p) => Src::Cover(p.clone()),
-                };
-                let _ = self.tx.send(Req { key, src });
+                self.queue(key, t);
                 None
             }
         }
     }
 
+    fn queue(&self, key: String, t: &Track) {
+        let src = match &t.source {
+            Source::Youtube(id) => Src::Url(youtube::thumb_urls(id)),
+            Source::Local(p) => Src::Cover(p.clone()),
+        };
+        let _ = self.tx.send(Req { key, src });
+    }
+
     /// Path of the saved artwork file for this track (once it has been loaded), for MPRIS / the feed.
     pub fn cover_file(&self, t: &Track) -> Option<PathBuf> {
-        let stem = cover_stem(&t.thumb_key());
-        ["jpg", "png", "webp"].iter().map(|e| covers_dir().join(format!("{stem}.{e}"))).find(|p| p.exists())
+        let key = t.thumb_key();
+        // the file is written before a cover counts as loaded, so until then there is nothing to look for
+        if !matches!(self.map.get(&key), Some(Thumb::Ready { .. })) {
+            return None;
+        }
+        if let Some(p) = self.found.borrow().get(&key) {
+            return Some(p.clone());
+        }
+        let stem = cover_stem(&key);
+        let p = ["jpg", "png", "webp"].iter().map(|e| covers_dir().join(format!("{stem}.{e}"))).find(|p| p.exists())?;
+        self.found.borrow_mut().insert(key, p.clone());
+        Some(p)
     }
 
     pub fn accent(&self, t: &Track) -> Option<Rgb> {
@@ -288,6 +334,15 @@ pub fn extract_palette(pixels: &[[u8; 4]]) -> Palette {
         None => [(accent[0] as f32 * 0.55) as u8, (accent[1] as f32 * 0.55) as u8, (accent[2] as f32 * 0.55) as u8],
     };
     Palette { accent, second, dark }
+}
+
+/// Download the first candidate URL that answers with a decodable image.
+fn fetch_decode(agent: &ureq::Agent, urls: &[String]) -> Option<(Vec<u8>, Decoded)> {
+    urls.iter().find_map(|u| {
+        let b = agent.get(u).call().ok().and_then(|mut r| r.body_mut().read_to_vec().ok())?;
+        let d = decode(&b)?;
+        Some((b, d))
+    })
 }
 
 /// Decode + downscale, extract the palette and build the blurred backdrop copy.

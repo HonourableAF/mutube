@@ -1,7 +1,7 @@
-//! Theme engine: presets, accents, and fully custom colours / border / shadow / rounding.
+//! Theme engine: presets, accents, and fully custom colours / border / shadow.
 
 use eframe::egui::{
-    self, style::ScrollStyle, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Stroke,
+    self, style::ScrollStyle, Color32, CornerRadius, FontFamily, FontId, Stroke,
     TextStyle,
 };
 use eframe::epaint::Shadow;
@@ -116,8 +116,6 @@ pub struct Theme {
     pub border_w: f32,
     /// Hard (zero-blur) shadow offset in px.
     pub shadow: f32,
-    /// Corner radius in px. 0 = razor sharp.
-    pub rounding: f32,
     pub font_scale: f32,
     pub mono_ui: bool,
     /// Pull the accent colour from the current artwork / thumbnail.
@@ -148,7 +146,6 @@ impl Default for Theme {
             accent: ACCENTS[0].1,
             border_w: 1.0,
             shadow: 0.0,
-            rounding: 0.0,
             font_scale: 1.0,
             mono_ui: false,
             art_accent: true,
@@ -187,16 +184,6 @@ impl Theme {
         let o = self.shadow.round().clamp(0.0, 20.0) as i8;
         Shadow { offset: [o, o], blur: 0, spread: 0, color }
     }
-    /// A neo-brutalist card: thick border + hard offset shadow.
-    #[allow(dead_code)]
-    pub fn card(&self, fill: Color32) -> Frame {
-        Frame::new()
-            .fill(fill)
-            .stroke(Stroke::new(self.border_w, col(self.border)))
-            .corner_radius(self.cr())
-            .shadow(self.sh(col(self.border)))
-            .inner_margin(Margin::same(10))
-    }
     pub fn stroke(&self) -> Stroke {
         Stroke::new(self.border_w, col(self.border))
     }
@@ -224,6 +211,7 @@ pub fn apply(ctx: &egui::Context, th: &Theme, accent: Rgb) {
     v.override_text_color = Some(col(th.text));
     v.hyperlink_color = acc;
     v.selection.bg_fill = acc;
+    v.slider_trailing_fill = true; // the played part of a slider shows in the accent, so sliders read as sliders
     v.selection.stroke = Stroke::new(1.0, on_acc);
     v.striped = false;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.45 };

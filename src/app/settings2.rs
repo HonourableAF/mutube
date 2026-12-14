@@ -1,4 +1,4 @@
-//! Settings sections added on top of the original page: look & motion, playback, YouTube, integrations, themes.
+//! The second half of the Settings page: look & motion, playback, YouTube, integrations, themes.
 
 use super::*;
 use crate::theme::Preset;
@@ -162,7 +162,7 @@ impl App {
         ui.checkbox(&mut self.cfg.gapless, "Gapless playback (next song is queued before this one ends)");
         ui.horizontal(|ui| {
             ui.label("Crossfade");
-            ui.add(egui::Slider::new(&mut self.cfg.crossfade, 0.0..=12.0).suffix(" s").custom_formatter(|v, _| if v < 0.2 { "off".into() } else { format!("{v:.0} s") }));
+            ui.add(egui::Slider::new(&mut self.cfg.crossfade, 0.0..=12.0).custom_formatter(|v, _| if v < 0.2 { "off".into() } else { format!("{v:.0} s") }));
         });
         ui.checkbox(&mut self.cfg.sleep_fade, "Sleep timer fades the music out over the last 30 s");
         if (g0, c0, f0) != (self.cfg.gapless, self.cfg.crossfade, self.cfg.sleep_fade) {
@@ -170,7 +170,7 @@ impl App {
         }
 
         heading(ui, &th0, "YOUTUBE PLAYBACK & CACHE");
-        let snapshot = (self.cfg.yt_backend, self.cfg.yt_instance.clone(), self.cfg.yt_quality, self.cfg.cache_cap_mb, self.cfg.yt_cookies.clone());
+        let snapshot = (self.cfg.yt_backend, self.cfg.yt_instance.clone(), self.cfg.yt_quality, self.cfg.cache_cap_mb, self.cfg.yt_args.clone(), self.cfg.yt_ipv4);
         ui.horizontal(|ui| {
             ui.label("Audio quality");
             for (i, n) in ["Best", "Balanced", "Data saver"].iter().enumerate() {
@@ -188,22 +188,31 @@ impl App {
             ui.label(RichText::new("Search, radio and streaming use the instance (yt-dlp becomes optional; ffmpeg is still needed). Public instances come and go.").size(11.0).color(col(th0.muted)));
         }
         ui.add_space(4.0);
-        ui.label("Browser cookies for yt-dlp (fixes \"Sign in to confirm you're not a bot\")");
         ui.horizontal_wrapped(|ui| {
-            for (label, spec) in [("None", ""), ("Brave", "brave"), ("Firefox", "firefox"), ("Chromium", "chromium"), ("Chrome", "chrome")] {
-                if ui.selectable_label(self.cfg.yt_cookies == spec, label).clicked() {
-                    self.cfg.yt_cookies = spec.to_string();
-                }
+            ui.label(match youtube::ytdlp_version() {
+                Some(v) => format!("yt-dlp {v}"),
+                None => "yt-dlp not found".to_string(),
+            });
+            let busy = self.ytdlp_busy;
+            let btn = egui::Button::new(if busy { "Updating…" } else { "Update yt-dlp" });
+            if ui.add_enabled(!busy, btn).on_hover_text("Downloads the official yt-dlp into Mutube's own folder (no root needed) and uses it from then on").clicked() {
+                self.update_ytdlp();
             }
+            ui.label(match youtube::js_runtime() {
+                Some(rt) => format!("JS runtime: {rt}"),
+                None => "JS runtime: none (sudo pacman -S deno)".to_string(),
+            });
         });
-        ui.add(egui::TextEdit::singleline(&mut self.cfg.yt_cookies).hint_text("or custom: brave:~/.config/BraveSoftware/Brave-Origin   |   file:/path/cookies.txt").desired_width(520.0));
-        ui.label(RichText::new("Use a browser you are signed in to YouTube with. Keep it closed if reading its cookies fails. Also keep yt-dlp up to date.").size(11.0).color(col(th0.muted)));
+        ui.checkbox(&mut self.cfg.yt_ipv4, "Force IPv4 (fixes most \"Sign in to confirm you're not a bot\" errors)");
+        ui.label("Extra yt-dlp arguments (advanced)");
+        ui.add(egui::TextEdit::singleline(&mut self.cfg.yt_args).hint_text("e.g. --cookies-from-browser firefox").desired_width(520.0));
+        ui.label(RichText::new("YouTube login check? Install a JS runtime (sudo pacman -S deno), press Update yt-dlp, and keep Force IPv4 on.").size(11.0).color(col(th0.muted)));
         ui.horizontal(|ui| {
             ui.label("Cache limit");
             ui.add(egui::Slider::new(&mut self.cfg.cache_cap_mb, 0..=4096).logarithmic(true).custom_formatter(|v, _| if v < 1.0 { "unlimited".into() } else { format!("{v:.0} MB") }));
         });
         ui.label(RichText::new(format!("Kept offline: {} track(s) in {}", self.cfg.kept.len(), youtube::kept_dir().display())).size(11.0).color(col(th0.muted)));
-        if snapshot != (self.cfg.yt_backend, self.cfg.yt_instance.clone(), self.cfg.yt_quality, self.cfg.cache_cap_mb, self.cfg.yt_cookies.clone()) {
+        if snapshot != (self.cfg.yt_backend, self.cfg.yt_instance.clone(), self.cfg.yt_quality, self.cfg.cache_cap_mb, self.cfg.yt_args.clone(), self.cfg.yt_ipv4) {
             self.dirty = true;
             self.apply_yt_settings();
         }
@@ -272,8 +281,20 @@ impl App {
             }
         });
         // saved themes as cards
-        let mut files: Vec<PathBuf> = std::fs::read_dir(themes_dir()).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "json").unwrap_or(false)).collect()).unwrap_or_default();
-        files.sort();
+        if self.themes_cache.as_ref().map(|(at, _)| at.elapsed() > Duration::from_secs(2)).unwrap_or(true) {
+            let mut paths: Vec<PathBuf> = std::fs::read_dir(themes_dir()).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().map(|e| e == "json").unwrap_or(false)).collect()).unwrap_or_default();
+            paths.sort();
+            let list: Vec<(PathBuf, String, Theme)> = paths
+                .into_iter()
+                .filter_map(|f| {
+                    let t = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str::<Theme>(&s).ok())?;
+                    let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("theme").to_string();
+                    Some((f, name, t))
+                })
+                .collect();
+            self.themes_cache = Some((Instant::now(), list));
+        }
+        let files: Vec<(PathBuf, String, Theme)> = self.themes_cache.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
         if !files.is_empty() {
             ui.add_space(6.0);
             ui.label(RichText::new("MY THEMES").size(11.0).color(col(th0.muted)));
@@ -282,10 +303,8 @@ impl App {
             let cols = ((ui.available_width() + 12.0) / (CARD_W + 12.0)).floor().max(1.0) as usize;
             for chunk in files.chunks(cols) {
                 ui.horizontal(|ui| {
-                    for f in chunk {
-                        let Ok(t) = std::fs::read_to_string(f).ok().and_then(|s| serde_json::from_str::<Theme>(&s).ok()).ok_or(()) else { continue };
-                        let name = f.file_stem().and_then(|s| s.to_str()).unwrap_or("theme").to_string();
-                        let c = CardColors::from_theme(&name, &t);
+                    for (f, name, t) in chunk {
+                        let c = CardColors::from_theme(name, t);
                         ui.vertical(|ui| {
                             let r = theme_card(ui, &c, false, acc, th0.motion);
                             if r.clicked() {
@@ -308,6 +327,7 @@ impl App {
                 }
                 if let Some(f) = del {
                     let _ = std::fs::remove_file(f);
+                    self.themes_cache = None;
                 }
             }
         }

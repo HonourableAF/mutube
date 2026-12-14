@@ -1,7 +1,7 @@
 //! Desktop integration: MPRIS media keys, the now-playing feed + control socket, spectrum streaming.
 
 use super::*;
-use souvlaki::{MediaControlEvent, SeekDirection};
+use souvlaki::MediaControlEvent;
 
 impl App {
     pub(super) fn init_integrations(&mut self, ctx: &egui::Context) {
@@ -94,22 +94,14 @@ impl App {
         let cmd = parts.next().unwrap_or("");
         let arg = parts.next();
         match cmd {
-            "toggle" => self.toggle_play(),
-            "play" if !self.is_playing() => self.toggle_play(),
-            "pause" if self.is_playing() => self.toggle_play(),
-            "stop" => self.stop_all(),
-            "next" => self.advance(false),
-            "prev" => self.prev(),
+            // toggle / play / pause / stop / next / prev / seek never get here: the hub (remote.rs) handles them
+            // so they also work while the window is hidden
             "shuffle" => {
                 self.cfg.shuffle = !self.cfg.shuffle;
                 self.dirty = true;
             }
             "repeat" => {
-                self.cfg.repeat = match self.cfg.repeat {
-                    Repeat::Off => Repeat::All,
-                    Repeat::All => Repeat::One,
-                    Repeat::One => Repeat::Off,
-                };
+                self.cfg.repeat = self.cfg.repeat.next();
                 self.dirty = true;
             }
             "viz" => {
@@ -128,33 +120,13 @@ impl App {
                     self.set_volume((target / 100.0).clamp(0.0, 1.0));
                 }
             }
-            "seek" => {
-                if let Some(v) = arg.and_then(|a| a.parse::<f32>().ok()) {
-                    if arg.map(|a| a.starts_with('+') || a.starts_with('-')).unwrap_or(false) {
-                        self.seek_rel(v);
-                    } else {
-                        self.seek_to(v);
-                    }
-                }
-            }
             _ => {}
         }
     }
 
     fn handle_media(&mut self, ctx: &egui::Context, e: MediaControlEvent) {
         match e {
-            MediaControlEvent::Play if !self.is_playing() => self.toggle_play(),
-            MediaControlEvent::Pause if self.is_playing() => self.toggle_play(),
-            MediaControlEvent::Toggle => self.toggle_play(),
-            MediaControlEvent::Next => self.advance(false),
-            MediaControlEvent::Previous => self.prev(),
-            MediaControlEvent::Stop => self.stop_all(),
-            MediaControlEvent::Seek(d) => self.seek_rel(if d == SeekDirection::Forward { 5.0 } else { -5.0 }),
-            MediaControlEvent::SeekBy(d, by) => {
-                let s = by.as_secs_f32();
-                self.seek_rel(if d == SeekDirection::Forward { s } else { -s });
-            }
-            MediaControlEvent::SetPosition(p) => self.seek_to(p.0.as_secs_f32()),
+            // play / pause / next / previous / stop / seek are handled by the hub (remote.rs), also while hidden
             MediaControlEvent::SetVolume(v) => self.set_volume(v as f32),
             MediaControlEvent::Raise => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
             MediaControlEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

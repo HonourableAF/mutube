@@ -73,6 +73,7 @@ impl Ipc {
         self.broadcast(json);
     }
 
+    #[cfg(test)]
     pub fn has_subscribers(&self) -> bool {
         self.subs.lock().map(|s| !s.is_empty()).unwrap_or(false)
     }

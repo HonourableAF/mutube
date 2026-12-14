@@ -151,8 +151,8 @@ pub(super) fn spawn(
             let Ok(mut st) = auto.lock() else { continue };
             // scrobbling + Discord presence run here, not in the UI, so they work with the window hidden
             if let Ok(mut l) = live.lock() {
-                let track = st.idx.and_then(|i| st.queue.get(i));
-                l.tick(track, st.play_gen, pos, st.armed && !finished);
+                let playing = st.current_track();
+                l.tick(playing.as_ref(), st.play_gen, pos, st.armed && !finished);
             }
             if !st.armed {
                 continue;

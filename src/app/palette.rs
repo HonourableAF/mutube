@@ -199,11 +199,7 @@ impl App {
                 self.dirty = true;
             }
             PAct::Repeat => {
-                self.cfg.repeat = match self.cfg.repeat {
-                    Repeat::Off => Repeat::All,
-                    Repeat::All => Repeat::One,
-                    Repeat::One => Repeat::Off,
-                };
+                self.cfg.repeat = self.cfg.repeat.next();
                 self.dirty = true;
             }
             PAct::Autoplay => {
@@ -397,7 +393,7 @@ impl App {
                                     resp.scroll_to_me(None);
                                 }
                             }
-                            let tcol = if i == sel { col(th.text) } else { col(th.text) };
+                            let tcol = col(th.text);
                             let g = ui::fit(&p, &main, FontId::proportional(15.0 * th.font_scale), tcol, rect.width() * 0.55, 1);
                             let gw = g.size().x;
                             p.galley(egui::pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, tcol);
@@ -448,7 +444,7 @@ impl App {
     }
 
     /// Inline preview of the highlighted result: cover + details / tracklist.
-    fn palette_preview(&mut self, ui: &mut egui::Ui, th: &Theme, acc: Color32, item: &PItem) {
+    fn palette_preview(&mut self, ui: &mut egui::Ui, th: &Theme, _acc: Color32, item: &PItem) {
         let tracks = self.item_tracks(item);
         let (title, sub): (String, String) = match item {
             PItem::Track(i) => (self.library[*i].title.clone(), format!("{}  -  {}", self.library[*i].artist, self.library[*i].album)),
@@ -465,7 +461,7 @@ impl App {
             let tex = self.thumbs.get(first);
             let mut who = first.clone();
             who.title = title.clone();
-            draw_art(&ui.painter_at(rect), th, acc, rect, tex.as_ref(), Some(&who));
+            draw_art(&ui.painter_at(rect), th, rect, tex.as_ref(), Some(&who));
             ui.add_space(8.0);
         }
         ui.add(egui::Label::new(RichText::new(title).size(15.0 * th.font_scale).strong().color(col(th.text))).truncate());

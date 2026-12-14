@@ -2,12 +2,14 @@
 name = "mutube"
 version = "0.1.0"
 edition = "2021"
-description = "Minimal, themeable Rust music player — local library + YouTube with thumbnails"
+description = "Minimal, themeable Rust music player for Linux (Wayland and X11): local library + YouTube with thumbnails"
 
 [dependencies]
 md5 = "0.7"
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+# GNOME's compositor draws no window frame for us: let winit draw a title bar itself when the compositor offers none
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 lofty = "0.25"
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
 serde = { version = "1", features = ["derive"] }

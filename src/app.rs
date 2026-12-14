@@ -39,7 +39,6 @@ mod settings2;
 mod np;
 mod palette;
 mod remote;
-mod yt;
 mod sound;
 
 /// Bump when the layout/theme defaults change so old saved themes get reset once.
@@ -57,6 +56,17 @@ enum Repeat {
     Off,
     All,
     One,
+}
+
+impl Repeat {
+    /// Off -> All -> One -> Off.
+    fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -117,8 +127,10 @@ struct Persist {
     yt_instance: String,
     /// 0 = best, 1 = balanced, 2 = data saver
     yt_quality: u8,
-    /// yt-dlp cookie source: "", "brave", "firefox", "brave:/path/to/profile" or "file:/path/cookies.txt".
-    yt_cookies: String,
+    /// Extra command-line arguments for yt-dlp (advanced), e.g. `--cookies-from-browser firefox`.
+    yt_args: String,
+    /// Pass --force-ipv4 to yt-dlp: YouTube distrusts many IPv6 addresses and answers with a login check.
+    yt_ipv4: bool,
     /// Max size of the streaming cache in MB (0 = unlimited).
     cache_cap_mb: u32,
     gapless: bool,
@@ -175,7 +187,8 @@ impl Default for Persist {
             yt_backend: 0,
             yt_instance: String::new(),
             yt_quality: 0,
-            yt_cookies: String::new(),
+            yt_args: String::new(),
+            yt_ipv4: true,
             cache_cap_mb: 0,
             gapless: true,
             crossfade: 0.0,
@@ -201,6 +214,8 @@ enum Msg {
     Kept(String, Result<PathBuf, String>),
     LastfmLogin(Result<(String, String), String>),
     Lyrics { key: String, res: Result<Option<crate::lyrics::Lyrics>, String> },
+    /// The background download of the official yt-dlp finished (new version, or why it failed).
+    YtdlpUpdated(Result<String, String>),
 }
 
 pub struct App {
@@ -248,6 +263,11 @@ pub struct App {
 
     // youtube
     yt_ok: bool,
+    ytdlp_busy: bool,
+    /// Settings page: saved themes (re-read every 2 s, not every frame) and audio-cache size / file count.
+    themes_cache: Option<(Instant, Vec<(PathBuf, String, Theme)>)>,
+    cache_stats: Option<(Instant, f64, usize)>,
+    ytdlp_auto_tried: bool,
     yt_query: String,
     yt_results: Vec<Track>,
     yt_busy: bool,
@@ -276,6 +296,7 @@ pub struct App {
     album_open: Option<usize>,
     artist_open: Option<usize>,
     album_filter: String,
+    artist_filter: String,
 
     // command palette
     pal_open: bool,
@@ -399,6 +420,10 @@ impl App {
             scan_prog: Arc::new(Default::default()),
             dir_input: String::new(),
             yt_ok: youtube::available(),
+            ytdlp_busy: false,
+            themes_cache: None,
+            cache_stats: None,
+            ytdlp_auto_tried: false,
             yt_query: String::new(),
             yt_results: vec![],
             yt_busy: false,
@@ -425,6 +450,7 @@ impl App {
             album_open: None,
             artist_open: None,
             album_filter: String::new(),
+            artist_filter: String::new(),
             pal_open: false,
             pal_q: String::new(),
             pal_sel: 0,
@@ -461,30 +487,14 @@ impl App {
         };
         app.apply_yt_settings();
         app.restart_discord();
-        // headless UI testing hooks (harmless in normal use)
-        if let Ok(q) = std::env::var("MUTUBE_TEST_PALETTE") {
-            app.open_palette();
-            app.pal_q = q;
-            app.rebuild_palette();
-        }
-        if let Ok(t) = std::env::var("MUTUBE_TEST_TAB") {
-            app.tab = match t.as_str() {
-                "settings" => Tab::Settings,
-                "albums" => Tab::Albums,
-                "youtube" => Tab::YouTube,
-                "artists" => Tab::Artists,
-                "playlists" => Tab::Playlists,
-                "queue" => Tab::Queue,
-                "sound" => Tab::Sound,
-                _ => Tab::Library,
-            };
-        }
         engine::spawn(app.ctx.clone(), app.wake_playing.clone(), app.auto.clone(), app.player.clone(), app.tx.clone(), app.live.clone(), app.ffmpeg_ok, app.yt_ok);
         app.rebuild_groups();
         app.push_dsp();
         cc.egui_ctx.add_plugin(crate::clip::CopyOut { last: app.clip_last.clone() });
         app.init_integrations(&cc.egui_ctx);
-        if app.library.is_empty() {
+        // an empty library, or one saved before covers were fingerprinted (every song would otherwise keep sharing
+        // the first cover of its folder): scan now
+        if app.library.is_empty() || app.library.iter().any(|t| matches!(t.source, Source::Local(_)) && t.art == 0) {
             app.start_scan();
         }
         app
@@ -730,6 +740,7 @@ impl App {
                         }
                         Err(e) => {
                             self.toast(format!("Stream failed: {}", youtube::friendly_error(&e)));
+                            self.on_stream_error(&e);
                             if !waiting {
                                 // a failed seek: carry on with the old audio
                                 self.with_player(|pl| pl.resume());
@@ -791,7 +802,18 @@ impl App {
                                 self.loading = None;
                             }
                             self.toast(format!("Download failed: {}", youtube::friendly_error(&e)));
+                            self.on_stream_error(&e);
                         }
+                    }
+                }
+                Msg::YtdlpUpdated(r) => {
+                    self.ytdlp_busy = false;
+                    match r {
+                        Ok(v) => {
+                            self.yt_ok = youtube::available();
+                            self.toast(format!("yt-dlp updated to {v}. Try the song again."));
+                        }
+                        Err(e) => self.toast(format!("yt-dlp update failed: {e}")),
                     }
                 }
             }
@@ -1014,7 +1036,6 @@ impl App {
         self.maybe_radio();
     }
 
-    /// Resolve the direct audio URL and open a seekable network reader (no download).
     /// Stream a YouTube track (yt-dlp -> ffmpeg -> speakers) starting at `start` seconds.
     /// Also used for seeking: the stream is simply restarted at the new position.
     fn spawn_pcm(&mut self, id: String, start: f32) {
@@ -1459,11 +1480,7 @@ impl App {
             self.sync_auto(self.has_audio && !self.paused);
         }
         if k(Key::R) {
-            self.cfg.repeat = match self.cfg.repeat {
-                Repeat::Off => Repeat::All,
-                Repeat::All => Repeat::One,
-                Repeat::One => Repeat::Off,
-            };
+            self.cfg.repeat = self.cfg.repeat.next();
             self.dirty = true;
             self.sync_auto(self.has_audio && !self.paused);
         }
@@ -1577,6 +1594,7 @@ impl App {
                 };
                 dot(ui, self.ffmpeg_ok, "ffmpeg");
                 dot(ui, self.yt_ok, "yt-dlp");
+                dot(ui, youtube::js_runtime().is_some(), "js runtime");
             });
         });
     }
@@ -1605,7 +1623,7 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(left_w, 60.0), Layout::left_to_right(Align::Center), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
                     let tex = cur.as_ref().and_then(|t| self.thumbs.get(t));
-                    draw_art(ui.painter(), &th, acc, rect, tex.as_ref(), cur.as_ref());
+                    draw_art(ui.painter(), &th, rect, tex.as_ref(), cur.as_ref());
                     if playing {
                         ui::ticks(ui.painter(), rect.expand(2.5), 6.0, Stroke::new(1.0, acc));
                     }
@@ -1664,11 +1682,7 @@ impl App {
                             Repeat::One => "repeat one",
                         };
                         if toggle(ui, label, rep != Repeat::Off) {
-                            self.cfg.repeat = match rep {
-                                Repeat::Off => Repeat::All,
-                                Repeat::All => Repeat::One,
-                                Repeat::One => Repeat::Off,
-                            };
+                            self.cfg.repeat = rep.next();
                             self.dirty = true;
                         }
                     });
@@ -1802,8 +1816,7 @@ impl App {
             ui.painter().rect_filled(egui::Rect::from_min_size(r.min, vec2(r.width() * f, 3.0)), CornerRadius::ZERO, acc);
             ui.add_space(10.0);
             for i in 0..9 {
-                let r = ui::skeleton(ui, &th, self.fx.time + i as f32 * 0.12, vec2(ui.available_width(), 40.0));
-                let _ = r;
+                ui::skeleton(ui, &th, self.fx.time + i as f32 * 0.12, vec2(ui.available_width(), 40.0));
                 ui.add_space(16.0);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -2249,10 +2262,8 @@ impl App {
                         sleep_pick = Some(mins);
                     }
                 }
-                if let Some(deadline) = self.sleep_until {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    let total = left.as_secs();
-                    ui.label(RichText::new(format!("Sleep {}:{:02}", total / 60, total % 60)).color(col(th0.accent)));
+                if let Some(label) = self.sleep_remaining_label() {
+                    ui.label(RichText::new(label).color(col(th0.accent)));
                 }
             });
 
@@ -2287,7 +2298,7 @@ impl App {
                         self.dirty = true;
                         self.start_scan();
                     } else {
-                        self.toasts.push(("Not a folder".into(), Instant::now()));
+                        self.toast("Not a folder");
                     }
                 }
                 if ui.button("Rescan").clicked() {
@@ -2299,22 +2310,24 @@ impl App {
             ui::section(ui, &th0, acc_live, "YOUTUBE");
             ui.label(if self.yt_ok { "yt-dlp: found" } else { "yt-dlp: NOT found  (sudo pacman -S yt-dlp)" });
             ui.label(if self.ffmpeg_ok { "ffmpeg: found (instant streaming)" } else { "ffmpeg: NOT found - tracks download first  (sudo pacman -S ffmpeg)" });
-            let mb = youtube::cache_size() as f64 / 1_048_576.0;
-            let cache_count = std::fs::read_dir(youtube::cache_dir())
-                .ok()
-                .map(|rd| rd.filter_map(|e| e.ok()).count())
-                .unwrap_or(0);
+            let cdir = youtube::cache_dir();
+            if self.cache_stats.map(|(at, _, _)| at.elapsed() > Duration::from_secs(2)).unwrap_or(true) {
+                let count = std::fs::read_dir(&cdir).ok().map(|rd| rd.filter_map(|e| e.ok()).count()).unwrap_or(0);
+                self.cache_stats = Some((Instant::now(), youtube::cache_size() as f64 / 1_048_576.0, count));
+            }
+            let (mb, cache_count) = self.cache_stats.map(|(_, mb, n)| (mb, n)).unwrap_or((0.0, 0));
             ui.horizontal(|ui| {
                 ui.label(format!("Audio cache: {mb:.1} MB · {cache_count} files"));
                 if ui.button("Clear cache").clicked() {
-                    youtube::clear_cache();
+                    youtube::clear_cache_except(&[]);
+                    self.cache_stats = None;
                     self.toast("Cache cleared");
                 }
-                if ui.small_button("Open folder").on_hover_text(youtube::cache_dir().display().to_string()).clicked() {
-                    let _ = std::process::Command::new("xdg-open").arg(youtube::cache_dir()).spawn();
+                if ui.small_button("Open folder").on_hover_text(cdir.display().to_string()).clicked() {
+                    let _ = std::process::Command::new("xdg-open").arg(&cdir).spawn();
                 }
             });
-            ui.label(RichText::new(format!("{}", youtube::cache_dir().display())).size(11.0 * th0.font_scale).color(col(th0.muted)));
+            ui.label(RichText::new(format!("{}", cdir.display())).size(11.0 * th0.font_scale).color(col(th0.muted)));
             if ui
                 .checkbox(&mut self.cfg.auto_clear_cache, "Auto-clear cache after each song (keeps current + next)")
                 .changed()
@@ -2341,27 +2354,26 @@ impl App {
         let th = self.cfg.theme.clone();
         let acc = col(self.accent_rgb());
         egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -120.0))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -124.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for (s, at) in self.toasts.iter().rev().take(4) {
-                    // slides in from the right over the first 180 ms
+                    // fades in over the first 180 ms
                     let k = ui::ease_out(at.elapsed().as_secs_f32() / 0.18);
-                    ui.add_space(0.0);
                     let frame = Frame::new()
                         .fill(col(th.surface2))
                         .stroke(Stroke::new(1.0, ui::with_alpha(acc, 0.7)))
                         .inner_margin(Margin { left: 16, right: 14, top: 9, bottom: 9 });
-                    let out = ui.scope(|ui| {
+                    ui.scope(|ui| {
                         ui.set_opacity(0.2 + 0.8 * k);
                         let r = frame.show(ui, |ui| {
+                            ui.set_max_width(460.0); // long messages wrap instead of making a tall, narrow box
                             ui.label(RichText::new(s).font(FontId::monospace(12.5 * th.font_scale)).color(col(th.text)));
                         });
                         let b = r.response.rect;
                         ui.painter().rect_filled(egui::Rect::from_min_size(b.min, vec2(3.0, b.height())), CornerRadius::ZERO, acc);
                         ui::grad_h(ui.painter(), egui::Rect::from_min_size(b.min, vec2(40.0, b.height())), ui::with_alpha(acc, 0.18), ui::with_alpha(acc, 0.0));
                     });
-                    let _ = out;
                     ui.add_space(6.0);
                 }
             });
@@ -2384,7 +2396,7 @@ impl eframe::App for App {
             )
         });
         // also on a click (at most once a second), in case the focus event does not arrive
-        if focus_in || (pressed && self.clip_synced.elapsed() >= Duration::from_secs(1)) {
+        if crate::clip::enabled() && (focus_in || (pressed && self.clip_synced.elapsed() >= Duration::from_secs(1))) {
             crate::debug_log(|| format!("clipboard: syncing from the system clipboard ({})", if focus_in { "window focused" } else { "click" }));
             self.clip_synced = Instant::now();
             let slot = self.clip_in.clone();

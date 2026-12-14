@@ -91,7 +91,7 @@ impl App {
             ui.label(RichText::new("No albums yet. Add a music folder in Settings, then rescan.").color(col(th.muted)));
             return;
         }
-        ui.add(egui::TextEdit::singleline(&mut self.album_filter).hint_text("filter albums / artists").desired_width(300.0));
+        ui.add(egui::TextEdit::singleline(&mut self.album_filter).hint_text("filter albums").desired_width(300.0));
         ui.add_space(8.0);
         let f = self.album_filter.to_lowercase();
         let idx: Vec<usize> = (0..n)
@@ -116,7 +116,7 @@ impl App {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(180.0, 180.0), Sense::hover());
             let tex = self.thumbs.get(&first);
-            draw_art(ui.painter(), &th, acc, rect, tex.as_ref(), Some(&first));
+            draw_art(ui.painter(), &th, rect, tex.as_ref(), Some(&first));
             ui.add_space(14.0);
             ui.vertical(|ui| {
                 ui.add_space(8.0);
@@ -176,16 +176,15 @@ impl App {
             return;
         }
         let th = self.cfg.theme.clone();
-        let acc = col(self.accent_rgb());
         let n = self.artists.len();
         self.header(ui, "Artists", &format!("{n} artists"));
         if n == 0 {
             ui.label(RichText::new("No artists yet. Add a music folder in Settings, then rescan.").color(col(th.muted)));
             return;
         }
-        ui.add(egui::TextEdit::singleline(&mut self.album_filter).hint_text("filter artists").desired_width(300.0));
+        ui.add(egui::TextEdit::singleline(&mut self.artist_filter).hint_text("filter artists").desired_width(300.0));
         ui.add_space(8.0);
-        let f = self.album_filter.to_lowercase();
+        let f = self.artist_filter.to_lowercase();
         let idx: Vec<usize> = (0..n).filter(|&i| f.is_empty() || self.artists[i].name.to_lowercase().contains(&f)).collect();
         let mut open: Option<usize> = None;
         egui::ScrollArea::vertical().id_salt("artist_list").auto_shrink([false, false]).show_rows(ui, 60.0, idx.len(), |ui, range| {
@@ -202,7 +201,7 @@ impl App {
                 let first = &self.library[ar.tracks[0]];
                 let art = egui::Rect::from_min_size(rect.min + vec2(12.0, 8.0), vec2(44.0, 44.0));
                 let tex = self.thumbs.get(first);
-                draw_art(&p, &th, acc, art, tex.as_ref(), Some(first));
+                draw_art(&p, &th, art, tex.as_ref(), Some(first));
                 let g = ui::fit(&p, &ar.name, FontId::proportional(15.5 * th.font_scale), col(th.text), rect.width() - 160.0, 1);
                 p.galley(egui::pos2(art.right() + 16.0, rect.top() + 12.0), g, col(th.text));
                 p.text(
@@ -224,7 +223,6 @@ impl App {
 
     fn ui_artist_detail(&mut self, ui: &mut egui::Ui, ai: usize) {
         let th = self.cfg.theme.clone();
-        let acc = col(self.accent_rgb());
         if ui.button("< Artists").clicked() {
             self.artist_open = None;
             return;
@@ -267,7 +265,6 @@ impl App {
         ui.add_space(16.0);
         ui.label(RichText::new("ALBUMS").small().color(col(th.muted)));
         ui.add_space(6.0);
-        let _ = acc;
         self.album_grid(ui, &albums, "artist_albums");
         // jump from an artist's album into the album view
         if let Some(a) = self.album_open.take() {

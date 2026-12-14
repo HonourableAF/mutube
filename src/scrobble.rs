@@ -36,7 +36,7 @@ pub struct Meta {
     pub duration: f32,
 }
 
-fn now_ts() -> u64 {
+pub fn now_ts() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -112,16 +112,7 @@ fn post_form(url: &str, params: &[(&str, String)]) -> Result<String, String> {
     Ok(text)
 }
 
-fn enc(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
-            _ => o.push_str(&format!("%{b:02X}")),
-        }
-    }
-    o
-}
+use crate::util::url_enc as enc;
 
 /// One-time login: exchanges username + password for a permanent session key (the password is never stored).
 pub fn lastfm_login(key: &str, secret: &str, user: &str, pass: &str) -> Result<String, String> {
@@ -194,7 +185,8 @@ impl Scrobbler {
 }
 
 fn worker(rx: Receiver<Job>, mut cfg: ScrobbleCfg) {
-    let mut pending: Vec<(Meta, u64, u8)> = Vec::new();
+    // (song, start time, attempts, services that already have it: bit 1 = ListenBrainz, bit 2 = Last.fm)
+    let mut pending: Vec<(Meta, u64, u8, u8)> = Vec::new();
     let mut last_retry = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_secs(5)) {
@@ -211,32 +203,29 @@ fn worker(rx: Receiver<Job>, mut cfg: ScrobbleCfg) {
                     let _ = lastfm_call(&cfg, p);
                 }
             }
-            Ok(Job::Scrobble(m, ts)) => pending.push((m, ts, 0)),
+            Ok(Job::Scrobble(m, ts)) => pending.push((m, ts, 0, 0)),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             Err(_) => {}
         }
         if !pending.is_empty() && (last_retry.elapsed() > Duration::from_secs(30) || pending.iter().any(|p| p.2 == 0)) {
             last_retry = Instant::now();
-            pending.retain_mut(|(m, ts, tries)| {
+            pending.retain_mut(|(m, ts, tries, done)| {
                 *tries = tries.saturating_add(1);
-                let mut ok = true;
-                if cfg.lb_on() && lb_send(&cfg, "single", m, *ts).is_err() {
-                    ok = false;
+                // a retry only goes to the service that has not accepted the scrobble yet (no duplicates)
+                if cfg.lb_on() && *done & 1 == 0 && lb_send(&cfg, "single", m, *ts).is_ok() {
+                    *done |= 1;
                 }
-                if cfg.lastfm_on() {
+                if cfg.lastfm_on() && *done & 2 == 0 {
                     let p = vec![("method", "track.scrobble".to_string()), ("artist", m.artist.clone()), ("track", m.title.clone()), ("timestamp", ts.to_string()), ("album", m.album.clone())];
-                    if lastfm_call(&cfg, p).is_err() {
-                        ok = false;
+                    if lastfm_call(&cfg, p).is_ok() {
+                        *done |= 2;
                     }
                 }
+                let ok = (!cfg.lb_on() || *done & 1 != 0) && (!cfg.lastfm_on() || *done & 2 != 0);
                 !(ok || *tries > 20) // give up after ~10 minutes of failures
             });
         }
     }
-}
-
-pub fn unix_now() -> u64 {
-    now_ts()
 }
 
 #[cfg(test)]

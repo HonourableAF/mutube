@@ -17,7 +17,7 @@ pub fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-// ───────────────────────── sharp-and-sexy drawing kit ─────────────────────────
+// ───────────────────────── sharp-edged drawing kit ─────────────────────────
 
 /// Letter-spaced text (kickers, labels). `pos` is the left edge; returns the width drawn.
 pub fn spaced(p: &Painter, pos: Pos2, center_y: bool, text: &str, font: FontId, color: Color32, tracking: f32) -> f32 {
@@ -182,7 +182,7 @@ pub fn grad_h(p: &Painter, r: Rect, left: Color32, right: Color32) {
 }
 
 /// Cover-cropped artwork, or a generated gradient placeholder (unique per track) when there is none.
-pub fn draw_art(p: &Painter, th: &Theme, _acc: Color32, rect: Rect, tex: Option<&TextureHandle>, who: Option<&Track>) {
+pub fn draw_art(p: &Painter, th: &Theme, rect: Rect, tex: Option<&TextureHandle>, who: Option<&Track>) {
     match tex {
         Some(t) => {
             let ts = t.size_vec2();
@@ -349,7 +349,7 @@ pub fn track_row(
 
     let art = Rect::from_min_size(rect.min + vec2(54.0, 8.0), vec2(40.0, 40.0));
     let tex = thumbs.get(t);
-    draw_art(&p, th, acc, art, tex.as_ref(), Some(t));
+    draw_art(&p, th, art, tex.as_ref(), Some(t));
     if is_cur {
         ticks(&p, art.expand(3.0), 5.0, Stroke::new(1.0, acc));
     }
@@ -388,7 +388,7 @@ pub fn yt_row(ui: &mut Ui, th: &Theme, acc: Color32, thumbs: &mut Thumbs, t: &Tr
     row_bg(&p, th, acc, rect, ht, is_cur);
     let art = Rect::from_min_size(rect.min + vec2(20.0, 10.0), vec2(124.0, 68.0));
     let tex = thumbs.get(t);
-    draw_art(&p, th, acc, art, tex.as_ref(), Some(t));
+    draw_art(&p, th, art, tex.as_ref(), Some(t));
     if is_cur {
         ticks(&p, art.expand(3.0), 6.0, Stroke::new(1.0, acc));
     }
@@ -453,8 +453,6 @@ pub fn logo(ui: &mut Ui, th: &Theme, acc: Color32) {
     }
 }
 
-// Slim horizontal slider with a gradient fill. `continuous` returns a value every frame while dragging;
-// otherwise only on release/click (used for seeking).
 thread_local! {
     static BEAT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
@@ -464,6 +462,8 @@ pub fn set_beat(b: f32) {
     BEAT.with(|c| c.set(b));
 }
 
+/// Slim horizontal slider with a gradient fill. `continuous` returns a value every frame while dragging; otherwise
+/// only on release/click (used for seeking).
 pub fn bar(ui: &mut Ui, th: &Theme, acc: Color32, frac: f32, size: egui::Vec2, continuous: bool) -> Option<f32> {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -710,70 +710,6 @@ pub fn spectrum(p: &Painter, th: &Theme, acc: Color32, area: Rect, bars: &[f32],
     }
 }
 
-/// The big "now playing" artwork with the spectrum drawn over its lower half.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-pub fn hero(
-    ui: &mut Ui,
-    th: &Theme,
-    acc: Color32,
-    tex: Option<&TextureHandle>,
-    who: Option<&Track>,
-    bars: &[f32],
-    peaks: &[f32],
-    show_viz: bool,
-    size: egui::Vec2,
-) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter_at(rect);
-    draw_art(&p, th, acc, rect, tex, who);
-
-    // Soft vignette + top fade for readable overlays
-    grad_rect(&p, Rect::from_min_size(rect.min, vec2(rect.width(), 64.0)), Color32::from_black_alpha(190), Color32::TRANSPARENT);
-    grad_h(&p, Rect::from_min_size(rect.min, vec2(48.0, rect.height())), Color32::from_black_alpha(90), Color32::TRANSPARENT);
-    grad_h(&p, Rect::from_min_max(Pos2::new(rect.right() - 48.0, rect.top()), rect.right_bottom()), Color32::TRANSPARENT, Color32::from_black_alpha(90));
-
-    // Accent pill for "NOW PLAYING"
-    let label = "NOW PLAYING";
-    let font = FontId::proportional(10.0 * th.font_scale);
-    let pill_w = 92.0 * th.font_scale;
-    let pill = Rect::from_min_size(rect.left_top() + vec2(14.0, 14.0), vec2(pill_w, 20.0));
-    // soft glow behind the pill
-    p.rect_filled(pill.expand(3.0), CornerRadius::ZERO, with_alpha(acc, 0.22));
-    p.rect_filled(pill, CornerRadius::ZERO, with_alpha(acc, 0.94));
-    p.text(pill.center(), Align2::CENTER_CENTER, label, font, on_color(rgb_of(acc)));
-
-    // Title overlay when we have a track (keeps meta readable even with heavy viz)
-    if let Some(t) = who {
-        let title_font = FontId::proportional(15.0 * th.font_scale);
-        let sub_font = FontId::proportional(12.0 * th.font_scale);
-        let title_y = if show_viz { rect.top() + rect.height() * 0.36 } else { rect.bottom() - 48.0 };
-        // scrim behind text
-        let scrim = Rect::from_min_max(
-            Pos2::new(rect.left(), title_y - 8.0),
-            Pos2::new(rect.right(), title_y + 40.0),
-        );
-        grad_rect(&p, scrim, Color32::from_black_alpha(140), Color32::TRANSPARENT);
-        let tg = fit(&p, &t.title, title_font, Color32::WHITE, rect.width() - 28.0, 1);
-        p.galley(Pos2::new(rect.left() + 14.0, title_y), tg, Color32::WHITE);
-        let sub = if t.is_yt() { t.artist.clone() } else { format!("{} · {}", t.artist, t.album) };
-        let sg = fit(&p, &sub, sub_font, with_alpha(Color32::WHITE, 0.78), rect.width() - 28.0, 1);
-        p.galley(Pos2::new(rect.left() + 14.0, title_y + 20.0), sg, with_alpha(Color32::WHITE, 0.78));
-    }
-
-    if show_viz {
-        let scrim = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + rect.height() * 0.42), rect.right_bottom());
-        grad_rect(&p, scrim, Color32::TRANSPARENT, Color32::from_black_alpha(235));
-        let area = Rect::from_min_max(
-            Pos2::new(rect.left() + 14.0, rect.top() + rect.height() * 0.52),
-            Pos2::new(rect.right() - 14.0, rect.bottom() - 12.0),
-        );
-        spectrum(&p, th, acc, area, bars, peaks);
-    }
-    // hairline border with slight accent tint
-    p.rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, with_alpha(col(mix(th.border, rgb_of(acc), 0.25)), 0.85)), StrokeKind::Inside);
-}
-
 /// Sharp "working..." indicator: three squares pulsing in turn (replaces egui's round spinner).
 pub fn loading(ui: &mut Ui, acc: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(34.0, 16.0), Sense::hover());
@@ -842,7 +778,7 @@ pub fn album_card(ui: &mut Ui, th: &Theme, acc: Color32, thumbs: &mut Thumbs, fi
     // placeholder initial comes from the album title (the cover itself is shared per album)
     let mut who = first.clone();
     who.title = title.to_string();
-    draw_art(&p, th, acc, art, tex.as_ref(), Some(&who));
+    draw_art(&p, th, art, tex.as_ref(), Some(&who));
     let ht = ui.ctx().animate_bool_with_time(resp.id.with("alb"), resp.hovered(), 0.14);
     if ht > 0.0 {
         // Lifted overlay + soft accent ring

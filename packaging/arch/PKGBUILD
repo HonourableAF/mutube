@@ -1,0 +1,54 @@
+# Maintainer: HonourableAF
+# Build and install Mutube as a real Arch package:   cd packaging/arch && makepkg -si
+pkgname=mutube-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Minimal, themeable music player: local library + YouTube (Wayland and X11)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/HonourableAF/mutube'
+license=('unknown') # set this once the project has a license
+depends=('alsa-lib' 'fontconfig' 'libglvnd' 'libxkbcommon' 'wayland')
+makedepends=('cargo' 'git' 'pkgconf')
+optdepends=('yt-dlp: YouTube search and playback'
+            'ffmpeg: YouTube streaming and extra audio formats'
+            'deno: JavaScript runtime yt-dlp needs for YouTube (nodejs also works)'
+            'wl-clipboard: copy/paste with other apps on Wayland (not needed on GNOME)'
+            'libxcursor: X11 sessions'
+            'libxi: X11 sessions'
+            'libnotify: track-change notifications (mutube-notify)'
+            'jq: track-change notifications (mutube-notify)')
+provides=('mutube')
+conflicts=('mutube')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/mutube "$pkgdir/usr/bin/mutube"
+  install -Dm755 contrib/bin/mutube-notify "$pkgdir/usr/bin/mutube-notify"
+  install -Dm755 contrib/hypr/mutube-scratch "$pkgdir/usr/bin/mutube-scratch"
+  install -Dm644 mutube.desktop "$pkgdir/usr/share/applications/mutube.desktop"
+  install -Dm644 assets/mutube.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mutube.svg"
+  install -Dm644 contrib/hypr/mutube.lua "$pkgdir/usr/share/doc/mutube/hypr/mutube.lua"
+  install -Dm644 contrib/hypr/mutube.conf "$pkgdir/usr/share/doc/mutube/hypr/mutube.conf"
+  install -Dm644 contrib/sway/mutube.conf "$pkgdir/usr/share/doc/mutube/sway/mutube.conf"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/mutube/README.md"
+}

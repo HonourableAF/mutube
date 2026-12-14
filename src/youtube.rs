@@ -32,13 +32,194 @@ fn api_backend() -> Option<(bool, String)> {
     (b.kind > 0 && !b.instance.trim().is_empty()).then(|| (b.kind == 2, b.instance))
 }
 
+// ───────────────────────── yt-dlp: the one place that knows how to launch it ─────────────────────────
+
+/// User options for yt-dlp (Settings > YouTube): extra command-line arguments and "force IPv4".
+static YT_EXTRA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static YT_IPV4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_ytdlp_options(extra: &str, force_ipv4: bool) {
+    if let Ok(mut g) = YT_EXTRA.lock() {
+        *g = extra.trim().to_string();
+    }
+    YT_IPV4.store(force_ipv4, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Where Mutube keeps its own, up-to-date copy of yt-dlp (downloaded from the official releases, no root needed).
+pub fn managed_ytdlp() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("mutube").join("bin").join("yt-dlp")
+}
+
+/// How old the downloaded yt-dlp is (None = there is none).
+pub fn managed_ytdlp_age() -> Option<std::time::Duration> {
+    std::fs::metadata(managed_ytdlp()).ok()?.modified().ok()?.elapsed().ok()
+}
+
+/// The yt-dlp to run: `$MUTUBE_YTDLP` (tests, odd setups), else the downloaded copy, else the system one.
+pub fn ytdlp_bin() -> std::ffi::OsString {
+    if let Some(p) = std::env::var_os("MUTUBE_YTDLP") {
+        return p;
+    }
+    let m = managed_ytdlp();
+    if m.is_file() {
+        m.into_os_string()
+    } else {
+        "yt-dlp".into()
+    }
+}
+
+/// The JavaScript runtime yt-dlp can use to solve YouTube's challenges: deno first, then node, quickjs, bun.
+/// Without one YouTube answers with "Sign in to confirm you're not a bot".
+pub fn js_runtime() -> Option<&'static str> {
+    static RT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *RT.get_or_init(|| {
+        let path = std::env::var_os("PATH")?;
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        [("deno", "deno"), ("node", "node"), ("quickjs", "qjs"), ("bun", "bun")]
+            .into_iter()
+            .find(|(_, bin)| dirs.iter().any(|d| d.join(bin).is_file()))
+            .map(|(name, _)| name)
+    })
+}
+
+/// `None` = not probed yet, `Some(None)` = yt-dlp not found, `Some(Some(v))` = version `v`.
+static YT_VERSION: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+/// The installed yt-dlp's version (probed once, then cached; `refresh_ytdlp` forgets it).
+pub fn ytdlp_version() -> Option<String> {
+    let mut g = YT_VERSION.lock().ok()?;
+    if g.is_none() {
+        let probed = Command::new(ytdlp_bin())
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        *g = Some(probed);
+    }
+    g.clone().flatten()
+}
+
+pub fn refresh_ytdlp() {
+    if let Ok(mut g) = YT_VERSION.lock() {
+        *g = None;
+    }
+}
+
 pub fn ytdlp_present() -> bool {
-    Command::new("yt-dlp").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    ytdlp_version().is_some()
 }
 
 /// Is *some* backend usable (yt-dlp installed, or an Invidious/Piped instance configured)?
 pub fn available() -> bool {
-    api_backend().is_some() || ytdlp_present()
+    if api_backend().is_some() {
+        return true;
+    }
+    if !ytdlp_present() {
+        refresh_ytdlp(); // it may have been installed since the last look
+    }
+    ytdlp_present()
+}
+
+/// `--js-runtimes` / `--remote-components` arrived in yt-dlp 2025.11; older builds reject unknown options.
+fn ytdlp_knows_js_flags() -> bool {
+    ytdlp_version().map(|v| v.as_str() >= "2025.11.12").unwrap_or(false)
+}
+
+/// Split a command-line style string: spaces separate, quotes group, a backslash escapes the next character.
+pub fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                    started = true;
+                }
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    out
+}
+
+/// Arguments every yt-dlp call gets: the JavaScript runtime + solver scripts YouTube now requires, IPv4 (YouTube
+/// distrusts many IPv6 addresses), and whatever the user typed into Settings.
+pub fn ytdlp_args() -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if ytdlp_knows_js_flags() {
+        // yt-dlp only switches deno on by itself: enable whichever runtime is installed
+        if let Some(rt) = js_runtime().filter(|r| *r != "deno") {
+            a.push("--js-runtimes".into());
+            a.push(rt.into());
+        }
+        // let it fetch its challenge-solver scripts when the packaged copy has none
+        a.push("--remote-components".into());
+        a.push("ejs:github".into());
+    }
+    if YT_IPV4.load(std::sync::atomic::Ordering::Relaxed) {
+        a.push("--force-ipv4".into());
+    }
+    let extra = YT_EXTRA.lock().map(|g| g.clone()).unwrap_or_default();
+    a.extend(split_args(&extra));
+    a
+}
+
+/// A `yt-dlp` command with the common arguments already applied.
+pub fn ytdlp_command() -> Command {
+    let mut c = Command::new(ytdlp_bin());
+    c.args(ytdlp_args());
+    c
+}
+
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+
+/// Download the official yt-dlp release (it bundles the YouTube challenge solver) into Mutube's own folder and use
+/// it from then on. Returns the new version. Blocking: run it on a thread.
+pub fn update_ytdlp() -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(180)))
+        .timeout_connect(Some(std::time::Duration::from_secs(15)))
+        .build()
+        .into();
+    let mut resp = agent.get(YTDLP_URL).call().map_err(|e| format!("download failed: {e}"))?;
+    let bytes = resp.body_mut().read_to_vec().map_err(|e| format!("download failed: {e}"))?;
+    if bytes.len() < 100_000 || !bytes.starts_with(b"#!") {
+        return Err("the download did not look like yt-dlp".into());
+    }
+    let dest = managed_ytdlp();
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = dest.with_extension("new");
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    refresh_ytdlp();
+    ytdlp_version().ok_or_else(|| "the downloaded yt-dlp does not run (it needs python: sudo pacman -S python)".to_string())
 }
 
 /// Ordered ways to open a stream for `id` starting at `start` seconds: the first that works wins.
@@ -50,7 +231,7 @@ pub fn stream_inputs(id: &str, start: f32) -> Vec<crate::pcm::Input> {
         v.push(Input::Path(p.display().to_string()));
         return v;
     }
-    let have_ytdlp = ytdlp_present_cached();
+    let have_ytdlp = ytdlp_present();
     if start > 0.5 || !have_ytdlp {
         if let Ok(u) = direct_audio_url(id) {
             v.push(Input::Url(u));
@@ -60,15 +241,6 @@ pub fn stream_inputs(id: &str, start: f32) -> Vec<crate::pcm::Input> {
         v.push(Input::Youtube(id.to_string()));
     }
     v
-}
-
-pub fn ytdlp_present_pub() -> bool {
-    ytdlp_present_cached()
-}
-
-fn ytdlp_present_cached() -> bool {
-    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *P.get_or_init(ytdlp_present)
 }
 
 type UrlCache = std::collections::HashMap<(String, u8), (String, std::time::Instant)>;
@@ -86,7 +258,7 @@ pub fn direct_audio_url(id: &str) -> Result<String, String> {
         }
     }
     let url = match api_backend() {
-        Some((piped, inst)) => crate::ytapi::audio_url(piped, &inst, id, q).or_else(|e| if ytdlp_present_cached() { ytdlp_url(id) } else { Err(e) })?,
+        Some((piped, inst)) => crate::ytapi::audio_url(piped, &inst, id, q).or_else(|e| if ytdlp_present() { ytdlp_url(id) } else { Err(e) })?,
         None => ytdlp_url(id)?,
     };
     if let Ok(mut g) = URLS.lock() {
@@ -96,7 +268,7 @@ pub fn direct_audio_url(id: &str) -> Result<String, String> {
 }
 
 fn ytdlp_url(id: &str) -> Result<String, String> {
-    let out = Command::new("yt-dlp").args(cookie_args()).args(["-g", "-f", format_selector(), "--no-playlist", "--no-warnings"]).arg(watch_url(id)).output().map_err(|e| e.to_string())?;
+    let out = ytdlp_command().args(["-g", "-f", format_selector(), "--no-playlist", "--no-warnings"]).arg(watch_url(id)).output().map_err(|e| e.to_string())?;
     let s = String::from_utf8_lossy(&out.stdout);
     s.lines().next().filter(|l| l.starts_with("http")).map(|l| l.to_string()).ok_or_else(|| "yt-dlp gave no URL".into())
 }
@@ -110,46 +282,23 @@ pub fn format_selector() -> &'static str {
     }
 }
 
-/// Cookie source for yt-dlp: "" (none), a browser spec like `brave` / `firefox` / `brave:/path/to/profile`,
-/// or `file:/path/cookies.txt`. Fixes YouTube's "Sign in to confirm you're not a bot".
-static COOKIES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-pub fn set_cookies(spec: &str) {
-    if let Ok(mut g) = COOKIES.lock() {
-        *g = spec.trim().to_string();
-    }
-}
-
-/// Extra yt-dlp arguments for the configured cookie source.
-pub fn cookie_args() -> Vec<String> {
-    let s = COOKIES.lock().map(|g| g.clone()).unwrap_or_default();
-    if s.is_empty() {
-        vec![]
-    } else if let Some(f) = s.strip_prefix("file:") {
-        vec!["--cookies".into(), f.to_string()]
-    } else {
-        // expand a leading ~ in a browser profile path (yt-dlp does not do it for us)
-        let s = match (s.split_once(":~"), dirs::home_dir()) {
-            (Some((b, rest)), Some(h)) => format!("{b}:{}{rest}", h.display()),
-            _ => s,
-        };
-        vec!["--cookies-from-browser".into(), s]
-    }
-}
-
 /// Turn a raw yt-dlp / ffmpeg error into one short, actionable sentence.
 pub fn friendly_error(e: &str) -> String {
     let l = e.to_lowercase();
     let msg = if l.contains("not a bot") || l.contains("sign in to confirm") {
-        "YouTube wants a login check. Settings > YouTube: choose your browser for cookies, and update yt-dlp.".to_string()
+        if js_runtime().is_none() {
+            "YouTube login check. Install a JS runtime (sudo pacman -S deno), then update yt-dlp in Settings.".to_string()
+        } else {
+            "YouTube login check. Update yt-dlp and keep Force IPv4 on (Settings > YouTube).".to_string()
+        }
+    } else if l.contains("javascript runtime") || l.contains("js runtime") {
+        "yt-dlp needs a JavaScript runtime: sudo pacman -S deno".to_string()
     } else if l.contains("could not run yt-dlp") {
-        "yt-dlp is not installed: sudo pacman -S yt-dlp".to_string()
+        "yt-dlp is not installed: sudo pacman -S yt-dlp (or use Update yt-dlp in Settings)".to_string()
     } else if l.contains("video unavailable") || l.contains("private video") {
         "This video is unavailable.".to_string()
     } else if l.contains("http error 403") {
-        "YouTube refused the request (403). Update yt-dlp.".to_string()
-    } else if l.contains("cookies") && l.contains("could not") {
-        "Could not read browser cookies. Close the browser or pick another one in Settings.".to_string()
+        "YouTube refused the request (403). Update yt-dlp in Settings.".to_string()
     } else {
         let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or(e).trim();
         let first = first.strip_prefix("ERROR: ").unwrap_or(first);
@@ -172,6 +321,11 @@ pub fn watch_url(id: &str) -> String {
 pub fn thumb_url(id: &str) -> String {
     // mqdefault is a true 16:9 320x180 (hqdefault has letterbox bars).
     format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
+}
+
+/// Candidate thumbnail URLs, best first (a second host, in case the first is blocked or slow for someone).
+pub fn thumb_urls(id: &str) -> Vec<String> {
+    vec![thumb_url(id), format!("https://img.youtube.com/vi/{id}/mqdefault.jpg")]
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -233,14 +387,6 @@ pub fn clear_cache_except(keep: &[String]) {
     }
 }
 
-pub fn clear_cache() {
-    if let Ok(rd) = std::fs::read_dir(cache_dir()) {
-        for e in rd.flatten() {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
 fn parse_line(line: &str) -> Option<Track> {
     let v: Value = serde_json::from_str(line).ok()?;
     let id = v.get("id")?.as_str()?.to_string();
@@ -255,12 +401,11 @@ fn parse_line(line: &str) -> Option<Track> {
         .unwrap_or("YouTube")
         .to_string();
     let duration = v.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-    Some(Track { title, artist, album: "YouTube".into(), duration, source: Source::Youtube(id), no: 0, disc: 0, mtime: 0 })
+    Some(Track { title, artist, album: "YouTube".into(), duration, source: Source::Youtube(id), no: 0, disc: 0, mtime: 0, art: 0 })
 }
 
 fn run_flat(target: &str) -> Result<Vec<Track>, String> {
-    let out = Command::new("yt-dlp")
-        .args(cookie_args())
+    let out = ytdlp_command()
         .args(["--flat-playlist", "--playlist-end", "40", "--dump-json", "--no-warnings", "--ignore-errors", target])
         .output()
         .map_err(|e| format!("could not run yt-dlp ({e}) - install it: sudo pacman -S yt-dlp"))?;
@@ -279,7 +424,7 @@ pub fn radio(id: &str) -> Result<Vec<Track>, String> {
     if let Some((piped, inst)) = api_backend() {
         match crate::ytapi::related(piped, &inst, id) {
             Ok(t) => return Ok(t),
-            Err(e) if !ytdlp_present_cached() => return Err(e),
+            Err(e) if !ytdlp_present() => return Err(e),
             Err(_) => {}
         }
     }
@@ -293,7 +438,7 @@ pub fn search_or_resolve(query: &str, n: usize) -> Result<Vec<Track>, String> {
         if !q.starts_with("http") {
             match crate::ytapi::search(piped, &inst, q) {
                 Ok(t) => return Ok(t),
-                Err(e) if !ytdlp_present_cached() => return Err(e),
+                Err(e) if !ytdlp_present() => return Err(e),
                 Err(_) => {}
             }
         }
@@ -321,8 +466,7 @@ pub fn download_to(id: &str, dir: &std::path::Path, progress: Option<&std::sync:
     }
     let _ = std::fs::create_dir_all(dir);
     let tmpl = dir.join("%(id)s.%(ext)s");
-    let mut child = Command::new("yt-dlp")
-        .args(cookie_args())
+    let mut child = ytdlp_command()
         .args(["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio", "--no-playlist", "--no-warnings", "--newline", "--progress-template", "download:PROG %(progress._percent_str)s", "-o"])
         .arg(tmpl)
         .arg(watch_url(id))
@@ -436,31 +580,35 @@ mod qol_tests {
 }
 
 #[cfg(test)]
-mod cookie_tests {
+mod ytdlp_tests {
     use super::*;
 
     #[test]
     fn friendly_errors_are_short_and_actionable() {
         let raw = "ERROR: [youtube] uB2rhjulY4Q: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ";
         let f = friendly_error(raw);
-        assert!(f.contains("cookies") && f.len() < 130, "{f}");
+        assert!(f.contains("yt-dlp") && f.len() < 130, "{f}");
         let long = format!("ERROR: {}", "x".repeat(500));
         assert!(friendly_error(&long).chars().count() <= 141);
         assert!(friendly_error("could not run yt-dlp (No such file)").contains("pacman"));
+        assert!(friendly_error("WARNING: No supported JavaScript runtime could be found").contains("deno"));
     }
 
     #[test]
-    fn cookie_args_cover_browser_and_file_forms() {
-        set_cookies("");
-        assert!(cookie_args().is_empty());
-        set_cookies("firefox");
-        assert_eq!(cookie_args(), vec!["--cookies-from-browser", "firefox"]);
-        set_cookies("file:/tmp/c.txt");
-        assert_eq!(cookie_args(), vec!["--cookies", "/tmp/c.txt"]);
-        set_cookies("brave:~/.config/BraveSoftware/Brave-Origin");
-        let a = cookie_args();
-        assert_eq!(a[0], "--cookies-from-browser");
-        assert!(!a[1].contains('~'), "{}", a[1]);
-        set_cookies("");
+    fn splits_user_arguments_like_a_shell() {
+        assert_eq!(split_args(""), Vec::<String>::new());
+        assert_eq!(split_args("  -v   --no-warnings "), vec!["-v", "--no-warnings"]);
+        assert_eq!(
+            split_args(r#"--extractor-args "youtube:player_client=tv,mweb" --cookies '/tmp/my cookies.txt'"#),
+            vec!["--extractor-args", "youtube:player_client=tv,mweb", "--cookies", "/tmp/my cookies.txt"]
+        );
+        assert_eq!(split_args(r"a\ b c"), vec!["a b", "c"]);
+    }
+
+    #[test]
+    fn thumbnails_have_a_second_host() {
+        let u = thumb_urls("abc");
+        assert_eq!(u.len(), 2);
+        assert!(u[0].contains("i.ytimg.com") && u[1].contains("img.youtube.com"));
     }
 }

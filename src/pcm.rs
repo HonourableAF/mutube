@@ -15,9 +15,8 @@ pub const RATE: u32 = 44100;
 const BLOCK: usize = 4096; // samples per block (~46 ms stereo)
 
 /// Where the audio comes from.
-#[allow(dead_code)]
 pub enum Input {
-    /// A local path / URL ffmpeg can open directly (used by tests).
+    /// A local file ffmpeg can open directly (a kept / cached YouTube copy).
     Path(String),
     /// A YouTube video id: yt-dlp fetches it (it handles YouTube's access rules) and pipes it to ffmpeg.
     Youtube(String),
@@ -126,8 +125,7 @@ impl PcmStream {
                 ff.args(["-i", u]);
             }
             Input::Youtube(id) => {
-                let mut yt = Command::new("yt-dlp");
-                yt.args(crate::youtube::cookie_args());
+                let mut yt = crate::youtube::ytdlp_command();
                 yt.args(["-f", crate::youtube::format_selector(), "--no-playlist", "--no-warnings", "-q", "--no-progress", "-o", "-"])
                     .arg(crate::youtube::watch_url(id))
                     .stdin(Stdio::null())
@@ -336,7 +334,9 @@ mod tests {
         std::env::set_var("XDG_CACHE_HOME", std::env::temp_dir().join("mutube_test_cache"));
         let old = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{old}", dir.display()));
+        std::env::set_var("MUTUBE_YTDLP", &bin);
         let n = PcmStream::start(&Input::Youtube("abcdefghijk".into()), 0.0).map(|s| s.count());
+        std::env::remove_var("MUTUBE_YTDLP");
         std::env::set_var("PATH", old);
         let n = n.unwrap();
         assert!((n as i64 - 176400).abs() < 4096, "got {n}");
