@@ -42,6 +42,29 @@ pub fn ticks(p: &Painter, r: Rect, len: f32, stroke: Stroke) {
     }
 }
 
+/// Neon glow around `r`: a few expanding, fading outlines (egui has no blur). `strength` 0..2; draw it where the
+/// painter is not clipped to `r`.
+pub fn glow_ring(p: &Painter, r: Rect, color: Color32, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    for i in 1..=7 {
+        let f = i as f32;
+        let a = 0.20 * strength * (1.0 - f / 8.0).powi(2);
+        p.rect_stroke(r.expand(f * 1.6), CornerRadius::ZERO, Stroke::new(1.8, with_alpha(color, a)), StrokeKind::Outside);
+    }
+}
+
+/// Text with a soft neon halo (four faint offset copies underneath it).
+pub fn glow_text(p: &Painter, pos: Pos2, anchor: Align2, text: &str, font: FontId, color: Color32, glow: f32) {
+    if glow > 0.01 {
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            p.text(pos + vec2(dx, dy), anchor, text, font.clone(), with_alpha(color, (0.22 * glow).min(0.6)));
+        }
+    }
+    p.text(pos, anchor, text, font, color);
+}
+
 /// A rectangle with two opposite corners (top-right, bottom-left) cut at 45 degrees.
 pub fn chamfer(r: Rect, c: f32) -> Vec<Pos2> {
     let c = c.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
@@ -107,6 +130,31 @@ pub fn divider(ui: &mut Ui, th: &Theme, acc: Color32) {
 
 /// Shared row backdrop: faint separator, hover wash fading to the right, glowing "now playing" rail.
 fn row_bg(p: &Painter, th: &Theme, acc: Color32, rect: Rect, ht: f32, is_cur: bool) {
+    if th.wa {
+        // classic player rows: selection blue under the pointer, a darker blue for the playing row
+        if is_cur {
+            p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0x00, 0x00, 0x78));
+        } else if ht > 0.0 {
+            p.rect_filled(rect, CornerRadius::ZERO, with_alpha(Color32::from_rgb(0x00, 0x00, 0xc6), ht));
+        }
+        return;
+    }
+    if th.tui {
+        // terminal rows: a hairline between rows; hover = faint accent wash + accent outline + a 3px bar on the left;
+        // the playing row = a stronger wash + outline + full bar
+        p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.bottom() - 1.0), vec2((rect.width() - 12.0).max(0.0), 1.0)), CornerRadius::ZERO, with_alpha(col(th.border), 0.55));
+        let inner = rect.shrink2(vec2(1.0, 1.0));
+        if is_cur {
+            p.rect_filled(inner, CornerRadius::ZERO, with_alpha(acc, 0.13));
+            p.rect_stroke(inner, CornerRadius::ZERO, Stroke::new(1.0, with_alpha(acc, 0.85)), StrokeKind::Inside);
+            p.rect_filled(Rect::from_min_size(inner.min, vec2(3.0, inner.height())), CornerRadius::ZERO, acc);
+        } else if ht > 0.0 {
+            p.rect_filled(inner, CornerRadius::ZERO, with_alpha(acc, 0.07 * ht));
+            p.rect_stroke(inner, CornerRadius::ZERO, Stroke::new(1.0, with_alpha(acc, 0.7 * ht)), StrokeKind::Inside);
+            p.rect_filled(Rect::from_min_size(inner.min, vec2(3.0 * ht, inner.height())), CornerRadius::ZERO, acc);
+        }
+        return;
+    }
     fade_line(p, Pos2::new(rect.left() + 16.0, rect.bottom() - 0.5), rect.width() - 16.0, with_alpha(col(th.border), 0.6));
     let inner = rect.shrink2(vec2(0.0, 1.0));
     if ht > 0.0 {
@@ -333,13 +381,15 @@ pub fn track_row(
 
     let ht = ui.ctx().animate_bool_with_time(resp.id.with("hov"), hov, 0.12);
     row_bg(&p, th, acc, rect, ht, is_cur);
+    // terminal rows slide a few px to the right under the pointer
+    let dx = if th.tui && th.motion { 4.0 * ht } else { 0.0 };
 
     let tm = ui.input(|i| i.time) as f32;
     if is_cur {
-        eq_glyph(&p, Pos2::new(rect.left() + 26.0, rect.center().y), acc, tm, playing);
+        eq_glyph(&p, Pos2::new(rect.left() + dx + 26.0, rect.center().y), acc, tm, playing);
     } else if let Some(n) = num {
         p.text(
-            Pos2::new(rect.left() + 20.0, rect.center().y),
+            Pos2::new(rect.left() + dx + 20.0, rect.center().y),
             Align2::LEFT_CENTER,
             format!("{n:02}"),
             FontId::monospace(11.5 * th.font_scale),
@@ -347,7 +397,7 @@ pub fn track_row(
         );
     }
 
-    let art = Rect::from_min_size(rect.min + vec2(54.0, 8.0), vec2(40.0, 40.0));
+    let art = Rect::from_min_size(rect.min + vec2(54.0 + dx, 8.0), vec2(40.0, 40.0));
     let tex = thumbs.get(t);
     draw_art(&p, th, art, tex.as_ref(), Some(t));
     if is_cur {
@@ -428,10 +478,12 @@ pub fn yt_row(ui: &mut Ui, th: &Theme, acc: Color32, thumbs: &mut Thumbs, t: &Tr
 }
 
 /// The wordmark: a sharp accent square with a play cut-out + letter-spaced MUTUBE.
-pub fn logo(ui: &mut Ui, th: &Theme, acc: Color32) {
+pub fn logo(ui: &mut Ui, th: &Theme, acc: Color32, compact: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
     let p = ui.painter_at(rect.expand2(vec2(30.0, 0.0)));
-    let m = Rect::from_min_size(rect.min + vec2(0.0, 22.0), vec2(28.0, 28.0));
+    // compact (mini sidebar): just the mark, centred
+    let left = if compact { rect.center().x - 14.0 } else { rect.left() };
+    let m = Rect::from_min_size(egui::pos2(left, rect.top() + 22.0), vec2(28.0, 28.0));
     // soft square glow behind the mark
     for (grow, a) in [(10.0, 0.05), (6.0, 0.08), (3.0, 0.12)] {
         fill_chamfer(&p, m.expand(grow), 7.0 + grow * 0.6, with_alpha(acc, a));
@@ -444,6 +496,9 @@ pub fn logo(ui: &mut Ui, th: &Theme, acc: Color32) {
         on_color(rgb_of(acc)),
         Stroke::NONE,
     ));
+    if compact {
+        return;
+    }
     let font = FontId::monospace(19.0 * th.font_scale);
     let mut x = m.right() + 14.0;
     for (i, ch) in "MUTUBE".chars().enumerate() {
@@ -773,6 +828,9 @@ pub fn album_card(ui: &mut Ui, th: &Theme, acc: Color32, thumbs: &mut Thumbs, fi
     let art = Rect::from_center_size(base_art.center() - vec2(0.0, 5.0 * ht0), base_art.size() * (1.0 + 0.045 * ht0));
     for i in 1..=4 {
         p.rect_filled(art.expand(i as f32 * 4.0), CornerRadius::ZERO, with_alpha(acc, 0.07 * ht0 * (5 - i) as f32 / 4.0));
+    }
+    if th.tui {
+        glow_ring(&p, art, acc, th.glow_a() * ht0);
     }
     let tex = thumbs.get(first);
     // placeholder initial comes from the album title (the cover itself is shared per album)

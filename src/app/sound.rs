@@ -2,7 +2,7 @@
 
 use super::*;
 
-const PRESETS: [(&str, [f32; 10]); 8] = [
+pub(super) const PRESETS: [(&str, [f32; 10]); 8] = [
     ("Flat", [0.0; 10]),
     ("Bass boost", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("Treble boost", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 5.0, 6.0]),

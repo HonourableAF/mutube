@@ -470,6 +470,7 @@ mod tests {
                 disc: 0,
                 mtime: 0,
                 art: 1,
+                tech: 0,
             });
         }
         st.has_audio = true;

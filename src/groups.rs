@@ -102,6 +102,7 @@ mod tests {
             disc: 1,
             mtime: 0,
             art: 1,
+            tech: 0,
         }
     }
 

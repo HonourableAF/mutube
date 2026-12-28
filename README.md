@@ -38,6 +38,46 @@ each (a normal title bar on regular desktops, none on tiling compositors), and m
 
     sudo pacman -S --needed ffmpeg yt-dlp deno wl-clipboard
 
+## Four looks
+
+Mutube has four looks. Switch with the **L** key (cycles through them), Settings > Look & motion, the Ctrl+K palette
+("Look: ..."), or start with `MUTUBE_UI=classic|terminal|boxed|original mutube`.
+
+| Look | What it is |
+|---|---|
+| **Classic player** | stacked player / equaliser / playlist windows and a library window, steel chrome and LED green |
+| **Terminal** | electric-blue boxes with labelled borders, neon glow, a mini sidebar and a boot log |
+| **Boxed cards** | Mutube's panels as separate cards with gaps |
+| **Original** | Mutube's panels edge to edge with divider lines |
+
+Each look keeps its own colours: change the accent in one and it is still there when you come back. Your theme from
+before the classic look existed is saved as `before-classic` in Settings > Themes.
+
+## Look
+
+The default look is a classic 90s player: a main window (LED time, scrolling title, 19-bar spectrum, seek and
+volume, transport), a 10-band equaliser with a response curve and presets, a playlist editor with its own scrollbar,
+and a media-library window that holds the pages (Library, Albums, Artists, YouTube, Playlists, Preferences and a
+Now Playing page with the cover and lyrics). Everything is drawn in bevelled steel chrome with striped title bars.
+
+* **Main window:** click the time for time left, click or drag the seek bar (the seek happens on release), the
+  volume bar turns from green to red as it rises. The eject button rescans the library. `EQ`, `PL` and `ML`
+  show or hide the other windows; the roll-up button (or a double click on a title bar) collapses a window.
+* **Playlist:** double-click plays, click / Ctrl+click / Shift+click selects, `Del` removes, `+ADD` jumps to the
+  library, `MISC` clears, shuffles what comes next, saves the list or toggles autoplay.
+* **Equaliser:** `ON`, `AUTO` (volume levelling), `PRESETS`; double-click a slider to reset it.
+* **Sizes and colours:** Settings > Look & motion picks the pixel size (auto, 1x, 2x, 3x). The LED colour is the
+  accent colour (LED Green, LED Amber and LED Cyan are included).
+* **Switching looks:** see *Four looks* below.
+
+The other look is the electric-blue terminal style (labelled borders, neon glow, mini sidebar, boot log). Monospace
+text everywhere uses JetBrains Mono, DM Mono or Monocraft when installed.
+
+## Layout
+
+By default every section (sidebar, library, now-playing panel, player bar) is its own bordered card with a gap
+around it. Prefer the classic edge-to-edge look with divider lines? Untick **Boxed layout** in Settings > Look & motion.
+
 ## Desktop notes
 
 * **GNOME / KDE / Xfce / Cinnamon / MATE ...**: nothing to configure. Media keys work through MPRIS, and the window

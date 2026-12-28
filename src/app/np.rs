@@ -89,8 +89,11 @@ impl App {
         let acc = col(self.fx.acc);
         let second = col(self.fx.second);
         let dark = col(self.fx.dark);
-        let frame = Frame::new().fill(self.glass(th.surface)).inner_margin(Margin::same(18));
-        egui::Panel::right("right").exact_size(self.np_w).resizable(false).frame(frame).show(ui, |ui| {
+        let cards = self.cfg.cards;
+        let bk = self.boot_k(1.08);
+        let frame = self.panel_frame(self.glass(th.surface), Margin::same(18), [1, 2, 2, 2], bk);
+        let resp = egui::Panel::right("right").exact_size(self.np_w + self.gap_px(3)).resizable(false).show_separator_line(!cards).frame(frame).show(ui, |ui| {
+            ui.set_opacity(bk);
             // never let anything spill outside the panel, whatever the font or title length
             let inner_w = ui.available_width();
             ui.set_max_width(inner_w);
@@ -102,8 +105,10 @@ impl App {
                 let h = full.height();
                 ui::grad_rect(&p, egui::Rect::from_min_size(full.min, vec2(full.width(), h * 0.55)), ui::with_alpha(acc, 0.26), ui::with_alpha(second, 0.07));
                 ui::grad_rect(&p, egui::Rect::from_min_max(egui::pos2(full.left(), full.top() + h * 0.55), full.max), ui::with_alpha(second, 0.07), ui::with_alpha(dark, 0.0));
-                // gradient hairline down the panel's left edge
-                ui::grad_rect(&p, egui::Rect::from_min_size(full.left_top(), vec2(1.0, full.height())), ui::with_alpha(acc, 0.55), ui::with_alpha(col(th.border), 0.25));
+                // gradient hairline down the panel's left edge (the boxed layout has a border instead)
+                if !cards {
+                    ui::grad_rect(&p, egui::Rect::from_min_size(full.left_top(), vec2(1.0, full.height())), ui::with_alpha(acc, 0.55), ui::with_alpha(col(th.border), 0.25));
+                }
             }
             let cur = self.current.clone();
             let tex = cur.as_ref().and_then(|t| self.thumbs.get(t));
@@ -225,6 +230,7 @@ impl App {
                 self.np_lyrics(ui, &th, acc);
             }
         });
+        self.note_card("NOW PLAYING", resp.response.rect, [1, 2, 2, 2]);
     }
 
     /// Up-next list: 48px rows, click to jump, drag to reorder, right-click for more.
@@ -361,7 +367,7 @@ impl App {
         }
     }
 
-    fn np_lyrics(&mut self, ui: &mut egui::Ui, th: &Theme, acc: Color32) {
+    pub(super) fn np_lyrics(&mut self, ui: &mut egui::Ui, th: &Theme, acc: Color32) {
         let Some(t) = self.current.clone() else {
             ui.label(RichText::new("Play something to see lyrics").color(col(th.muted)));
             return;

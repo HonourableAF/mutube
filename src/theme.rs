@@ -48,6 +48,10 @@ macro_rules! p {
 }
 
 pub const PRESETS: &[Preset] = &[
+    // the electric-blue terminal look: near-black navy, a slightly lighter panel, a steel-blue border
+    p!("TUI Electric",     0x070D16, 0x0B1420, 0x0B2038, 0xD7EAFF, 0x7798B8, 0x294766),
+    // the classic 90s player: black displays, bright-green text, steel chrome, selection blue
+    p!("Winamp Classic",   0x000000, 0x161922, 0x0000C6, 0x00F000, 0x00A000, 0x5C6378),
     p!("Mutube Night",     0x0B0D12, 0x12151C, 0x1B1F29, 0xE8EAF0, 0x6F7689, 0x232836),
     p!("Ink",              0x0A0A0A, 0x111111, 0x1A1A1A, 0xEDEDED, 0x777777, 0x262626),
     p!("Sakura Night",     0x14101A, 0x1B1522, 0x251D2E, 0xF1E9F5, 0x8C7E99, 0x30263B),
@@ -68,6 +72,10 @@ pub const PRESETS: &[Preset] = &[
 ];
 
 pub const ACCENTS: &[(&str, Rgb)] = &[
+    ("Electric", hex(0x36A9FF)),
+    ("LED Green", hex(0x00E000)),
+    ("LED Amber", hex(0xFFB000)),
+    ("LED Cyan", hex(0x00E0FF)),
     ("Frost",   hex(0x88C0D0)),
     ("Pink",    hex(0xFF5C8A)),
     ("Orange",  hex(0xFF9F43)),
@@ -97,7 +105,7 @@ pub fn layers(p: &Preset) -> Layers {
         bg = mix(bg, [0, 0, 0], 0.22);
     }
     // quiet hairline by default; the "Brutal" presets and OLED keep their loud borders
-    let border = if p.name.starts_with("Brutal") || p.name == "OLED Black" { hex(p.border) } else { mix(surface2, hex(p.muted), 0.28) };
+    let border = if p.name.starts_with("Brutal") || p.name == "OLED Black" || p.name == "TUI Electric" || p.name == "Winamp Classic" { hex(p.border) } else { mix(surface2, hex(p.muted), 0.28) };
     Layers { bg, surface, surface2, border }
 }
 
@@ -131,6 +139,12 @@ pub struct Theme {
     pub motion: bool,
     /// Cover / transport buttons pulse with the beat.
     pub beat_ui: bool,
+    /// Terminal (TUI) styling: labelled panel borders, neon glow on hover and selection, chamfered menu rows.
+    pub tui: bool,
+    /// Glow strength for the TUI styling (0 = none, 2 = strong).
+    pub glow: f32,
+    /// The classic-player look: selection-blue rows, plain dark buttons, compact page headings.
+    pub wa: bool,
 }
 
 impl Default for Theme {
@@ -147,18 +161,20 @@ impl Default for Theme {
             border_w: 1.0,
             shadow: 0.0,
             font_scale: 1.0,
-            mono_ui: false,
-            art_accent: true,
+            mono_ui: true,
+            art_accent: false,
             show_viz: true,
             viz_style: 0,
             glass: 0.6,
-            backdrop: true,
+            backdrop: false,
             motion: true,
             beat_ui: true,
+            tui: true,
+            glow: 1.0,
+            wa: false,
         };
-        let nord = PRESETS.iter().find(|p| p.name == "Mutube Night").unwrap_or(&PRESETS[0]);
-        t.set_preset(nord);
-        t.accent = ACCENTS[8].1;
+        let base = PRESETS.iter().find(|p| p.name == "TUI Electric").unwrap_or(&PRESETS[0]);
+        t.set_preset(base);
         t
     }
 }
@@ -173,6 +189,43 @@ impl Theme {
         self.text = hex(p.text);
         self.muted = hex(p.muted);
         self.border = l.border;
+    }
+    /// The look Mutube started with: Mutube Night, violet accent, cover-coloured accents, blurred backdrop.
+    pub fn original_from(old: &Theme) -> Theme {
+        let mut t = Theme { show_viz: old.show_viz, viz_style: old.viz_style, motion: old.motion, font_scale: old.font_scale, beat_ui: old.beat_ui, tui: false, wa: false, art_accent: true, backdrop: true, mono_ui: false, ..Theme::default() };
+        if let Some(p) = PRESETS.iter().find(|p| p.name == "Mutube Night") {
+            t.set_preset(p);
+        }
+        if let Some(a) = ACCENTS.iter().find(|a| a.0 == "Violet") {
+            t.accent = a.1;
+        }
+        t
+    }
+
+    /// The electric-blue terminal look (the default theme), keeping the visualiser / motion / font-size choices.
+    pub fn terminal_from(old: &Theme) -> Theme {
+        Theme { show_viz: old.show_viz, viz_style: old.viz_style, motion: old.motion, font_scale: old.font_scale, beat_ui: old.beat_ui, ..Theme::default() }
+    }
+
+    /// The classic player theme: keeps the visualiser / motion / font-size choices of `old`, LED-green accent.
+    pub fn winamp_from(old: &Theme) -> Theme {
+        let mut t = Theme { show_viz: old.show_viz, viz_style: old.viz_style, motion: old.motion, font_scale: old.font_scale, tui: false, beat_ui: false, wa: true, ..Theme::default() };
+        if let Some(p) = PRESETS.iter().find(|p| p.name == "Winamp Classic") {
+            t.set_preset(p);
+        }
+        if let Some(a) = ACCENTS.iter().find(|a| a.0 == "LED Green") {
+            t.accent = a.1;
+        }
+        t
+    }
+
+    /// Glow strength actually used: 0 unless the TUI styling is on.
+    pub fn glow_a(&self) -> f32 {
+        if self.tui {
+            self.glow.clamp(0.0, 2.0)
+        } else {
+            0.0
+        }
     }
     pub fn dark(&self) -> bool {
         luma(self.bg) < 0.5
@@ -253,6 +306,21 @@ pub fn apply(ctx: &egui::Context, th: &Theme, accent: Rgb) {
     w.open.bg_stroke = full;
     w.open.corner_radius = cr;
 
+    if th.wa {
+        // classic player buttons: a dark face with a steel edge and a green label; hover / pressed = selection blue
+        let face = egui::Color32::from_rgb(0x1c, 0x1f, 0x29);
+        let blue = egui::Color32::from_rgb(0x00, 0x00, 0xc6);
+        w.inactive.bg_fill = face;
+        w.inactive.weak_bg_fill = face;
+        w.hovered.bg_fill = blue;
+        w.hovered.weak_bg_fill = blue;
+        w.hovered.bg_stroke = Stroke::new(1.0, col(th.border));
+        w.hovered.fg_stroke = Stroke::new(1.5, egui::Color32::WHITE);
+        w.active.bg_fill = blue;
+        w.active.weak_bg_fill = blue;
+        w.active.fg_stroke = Stroke::new(2.0, egui::Color32::WHITE);
+    }
+
     let mut style = (*ctx.global_style()).clone();
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -269,4 +337,33 @@ pub fn apply(ctx: &egui::Context, th: &Theme, accent: Rgb) {
     style.text_styles.insert(TextStyle::Small, FontId::new(11.5 * s, fam));
     style.text_styles.insert(TextStyle::Monospace, FontId::new(13.5 * s, FontFamily::Monospace));
     ctx.set_global_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_the_electric_terminal_look() {
+        let t = Theme::default();
+        assert_eq!(t.preset, "TUI Electric");
+        assert!(t.tui && t.mono_ui && !t.art_accent);
+        assert_eq!(t.accent, ACCENTS[0].1);
+        assert_eq!(t.border, hex(0x294766)); // the stylesheet's steel-blue border, not a derived one
+        assert!(t.glow_a() > 0.0);
+        let mut plain = t.clone();
+        plain.tui = false;
+        assert_eq!(plain.glow_a(), 0.0);
+    }
+
+    #[test]
+    fn classic_player_theme_is_black_displays_and_green_led() {
+        let t = Theme::winamp_from(&Theme::default());
+        assert_eq!(t.preset, "Winamp Classic");
+        assert!(t.wa && !t.tui && t.mono_ui);
+        assert_eq!(t.accent, hex(0x00E000));
+        assert_eq!(t.bg, hex(0x000000));
+        assert_eq!(t.border, hex(0x5C6378));
+        assert_eq!(t.glow_a(), 0.0); // no neon in the classic look
+    }
 }

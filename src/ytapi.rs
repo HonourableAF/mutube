@@ -28,7 +28,7 @@ fn mk(id: &str, title: &str, artist: &str, dur: f64) -> Option<Track> {
     if id.len() != 11 || title.is_empty() {
         return None;
     }
-    Some(Track { title: title.into(), artist: artist.trim_end_matches(" - Topic").into(), album: "YouTube".into(), duration: dur as f32, source: Source::Youtube(id.into()), no: 0, disc: 0, mtime: 0, art: 0 })
+    Some(Track { title: title.into(), artist: artist.trim_end_matches(" - Topic").into(), album: "YouTube".into(), duration: dur as f32, source: Source::Youtube(id.into()), no: 0, disc: 0, mtime: 0, art: 0, tech: 0 })
 }
 
 pub fn parse_invidious_list(v: &Value) -> Vec<Track> {

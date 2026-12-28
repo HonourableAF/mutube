@@ -1,12 +1,12 @@
 # Maintainer: HonourableAF
 # Build and install Mutube as a real Arch package:   cd packaging/arch && makepkg -si
 pkgname=mutube-git
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Minimal, themeable music player: local library + YouTube (Wayland and X11)'
 arch=('x86_64' 'aarch64')
 url='https://github.com/HonourableAF/mutube'
-license=('unknown') # set this once the project has a license
+license=('MIT') # set this once the project has a license
 depends=('alsa-lib' 'fontconfig' 'libglvnd' 'libxkbcommon' 'wayland')
 makedepends=('cargo' 'git' 'pkgconf')
 optdepends=('yt-dlp: YouTube search and playback'
@@ -24,7 +24,7 @@ sha256sums=('SKIP')
 
 pkgver() {
   cd "$pkgname"
-  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+  printf '0.2.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
 }
 
 prepare() {

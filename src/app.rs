@@ -40,15 +40,68 @@ mod np;
 mod palette;
 mod remote;
 mod sound;
+mod tui;
+mod wa;
 
 /// Bump when the layout/theme defaults change so old saved themes get reset once.
-const UI_VERSION: u32 = 6;
+const UI_VERSION: u32 = 8;
 
 /// Files saved before versioning existed (or without the field) must count as version 0,
 /// not as the current version - otherwise the one-time theme reset never runs.
 fn zero_version() -> u32 {
     0
 }
+
+/// The four looks of the app. It is never stored: it is worked out from the switches below, so it cannot disagree
+/// with them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Look {
+    /// Stacked player / equaliser / playlist windows and a library window.
+    Classic,
+    /// Electric-blue boxes with labelled borders, neon glow and a boot log.
+    Terminal,
+    /// Mutube's panels as separate cards with gaps.
+    Boxed,
+    /// Mutube's panels, edge to edge with divider lines.
+    Original,
+}
+
+impl Look {
+    const ALL: [Look; 4] = [Look::Classic, Look::Terminal, Look::Boxed, Look::Original];
+
+    fn key(self) -> &'static str {
+        match self {
+            Look::Classic => "classic",
+            Look::Terminal => "terminal",
+            Look::Boxed => "boxed",
+            Look::Original => "original",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Look::Classic => "Classic player",
+            Look::Terminal => "Terminal",
+            Look::Boxed => "Boxed cards",
+            Look::Original => "Original",
+        }
+    }
+    fn blurb(self) -> &'static str {
+        match self {
+            Look::Classic => "Stacked player, equaliser and playlist windows with a library window, in steel chrome and LED green.",
+            Look::Terminal => "Electric-blue boxes with labelled borders, neon glow, a mini sidebar and a boot log.",
+            Look::Boxed => "Mutube's own panels as separate cards with gaps between them.",
+            Look::Original => "Mutube's own panels, edge to edge with divider lines.",
+        }
+    }
+    /// The next look in the cycle (the L key).
+    fn next(self) -> Look {
+        let i = Look::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Look::ALL[(i + 1) % Look::ALL.len()]
+    }
+}
+
+/// Gap between cards (and around the window edge) in the boxed layout, in px.
+const GAP: i8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 enum Repeat {
@@ -108,6 +161,26 @@ struct Persist {
     queue: Vec<Track>,
     queue_idx: Option<usize>,
     show_np: bool,
+    /// Boxed layout: every section is a bordered card with a gap around it (off = edge-to-edge panels with lines).
+    cards: bool,
+    /// Collapsed sidebar: just the boxed index and a tiny label per page.
+    mini_nav: bool,
+    /// The boot log and the staggered entrance of the panels at start.
+    boot_anim: bool,
+    /// The classic 90s-player look (stacked player / equaliser / playlist windows + a media-library window);
+    /// off = the Mutube panels.
+    winamp: bool,
+    /// The theme of every look you have left (by `Look::key`), so each look keeps its own colours.
+    look_themes: HashMap<String, Theme>,
+    wa_eq: bool,
+    wa_pl: bool,
+    wa_ml: bool,
+    /// Pixel scale of the classic windows: 0 = automatic, else 1 to 3.
+    wa_scale: u8,
+    /// The time display shows the time left instead of the time played.
+    wa_remaining: bool,
+    /// Windowshade bits: 2 = equaliser, 4 = playlist (collapsed to their title bar).
+    wa_shade: u8,
     sort: Sort,
     #[serde(default = "zero_version")]
     ui_version: u32,
@@ -159,6 +232,44 @@ impl Default for EqCfg {
     }
 }
 
+impl Persist {
+    /// Which of the four looks the switches add up to.
+    fn look(&self) -> Look {
+        if self.winamp {
+            Look::Classic
+        } else if !self.cards {
+            Look::Original
+        } else if self.theme.tui {
+            Look::Terminal
+        } else {
+            Look::Boxed
+        }
+    }
+
+    /// Change the look. The theme of the look being left is remembered, and the target look gets the theme it had
+    /// last time (or a fresh one), so colour choices belong to a look instead of being lost on every switch.
+    fn set_look(&mut self, to: Look) {
+        let from = self.look();
+        if from == to {
+            return;
+        }
+        self.look_themes.insert(from.key().to_string(), self.theme.clone());
+        self.theme = match self.look_themes.get(to.key()) {
+            Some(t) => t.clone(),
+            None => match to {
+                Look::Classic => Theme::winamp_from(&self.theme),
+                Look::Terminal => Theme::terminal_from(&self.theme),
+                Look::Boxed | Look::Original => Theme::original_from(&self.theme),
+            },
+        };
+        // the theme's own flags and the layout switches have to agree with the look
+        self.theme.wa = to == Look::Classic;
+        self.theme.tui = to == Look::Terminal;
+        self.winamp = to == Look::Classic;
+        self.cards = to != Look::Original;
+    }
+}
+
 impl Default for Persist {
     fn default() -> Self {
         let music = dirs::audio_dir()
@@ -166,7 +277,7 @@ impl Default for Persist {
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             dirs: vec![music],
-            theme: Theme::default(),
+            theme: Theme::winamp_from(&Theme::default()),
             volume: 0.8,
             shuffle: false,
             repeat: Repeat::Off,
@@ -174,6 +285,17 @@ impl Default for Persist {
             queue: vec![],
             queue_idx: None,
             show_np: true,
+            cards: true,
+            mini_nav: false,
+            boot_anim: true,
+            winamp: true,
+            look_themes: HashMap::new(),
+            wa_eq: true,
+            wa_pl: true,
+            wa_ml: true,
+            wa_scale: 0,
+            wa_remaining: false,
+            wa_shade: 0,
             sort: Sort::Artist,
             ui_version: UI_VERSION,
             autoplay: true,
@@ -268,6 +390,26 @@ pub struct App {
     themes_cache: Option<(Instant, Vec<(PathBuf, String, Theme)>)>,
     cache_stats: Option<(Instant, f64, usize)>,
     ytdlp_auto_tried: bool,
+    /// Boxes drawn this frame (legend + hover glow are painted over them afterwards), and the boot timeline.
+    cards: Vec<(String, egui::Rect)>,
+    boot_at: Instant,
+    boot_done: bool,
+    /// Which font mode is installed (monospace-everywhere or not), to re-install when the setting changes.
+    fonts_mono: bool,
+    // classic-player UI state
+    wa_peaks: Vec<f32>,
+    wa_sel: Vec<usize>,
+    wa_anchor: Option<usize>,
+    wa_scroll: f32,
+    wa_last_idx: Option<usize>,
+    /// The library window shows the "now playing" page instead of a tab.
+    wa_np: bool,
+    /// Open pop-up menu: 0 none, 1 equaliser presets, 2 playlist menu.
+    wa_menu: u8,
+    wa_menu_pos: egui::Pos2,
+    wa_menu_t0: Instant,
+    /// Fraction of the seek bar while it is being dragged (the seek happens on release).
+    wa_drag: Option<f32>,
     yt_query: String,
     yt_results: Vec<Track>,
     yt_busy: bool,
@@ -360,18 +502,45 @@ impl App {
         if cfg.ui_version < 5 {
             cfg.theme = Theme::default();
             cfg.show_np = true;
-        } else if cfg.ui_version < UI_VERSION {
-            // v6: surfaces are layered consistently - re-derive the chosen preset, keep accent and every other setting
-            if let Some(p) = PRESETS.iter().find(|p| p.name == cfg.theme.preset) {
-                cfg.theme.set_preset(p);
+        } else if cfg.ui_version < 7 {
+            // v7: the electric-blue terminal look. The previous theme is kept as a file ("before-tui") that can be
+            // loaded again from Settings > Themes; visualiser, motion and font-size choices carry over.
+            let old = cfg.theme.clone();
+            if let Ok(j) = serde_json::to_string_pretty(&old) {
+                let dir = library::config_dir().join("themes");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("before-tui.json"), j);
             }
+            cfg.theme = Theme { show_viz: old.show_viz, viz_style: old.viz_style, motion: old.motion, beat_ui: old.beat_ui, font_scale: old.font_scale, ..Theme::default() };
+        }
+        if cfg.ui_version < 8 {
+            // v8: the classic 90s player look. The theme you had is kept as a file ("before-classic") and is what
+            // comes back when the classic look is switched off in Settings.
+            let old = cfg.theme.clone();
+            if let Ok(j) = serde_json::to_string_pretty(&old) {
+                let dir = library::config_dir().join("themes");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("before-classic.json"), j);
+            }
+            cfg.look_themes.insert(Look::Terminal.key().to_string(), old.clone());
+            cfg.theme = Theme::winamp_from(&old);
+            cfg.winamp = true;
+        }
+        // MUTUBE_UI=classic / terminal / boxed / original forces the look at start (a way back if something looks off)
+        match std::env::var("MUTUBE_UI").ok().as_deref() {
+            Some("tui") | Some("terminal") => cfg.set_look(Look::Terminal),
+            Some("winamp") | Some("classic") => cfg.set_look(Look::Classic),
+            Some("boxed") | Some("cards") => cfg.set_look(Look::Boxed),
+            Some("original") | Some("flat") => cfg.set_look(Look::Original),
+            _ => {}
         }
         cfg.ui_version = UI_VERSION;
         // a style that no longer exists (the removed Particles) falls back to the first one
         if cfg.theme.viz_style as usize >= viz2::STYLE_NAMES.len() {
             cfg.theme.viz_style = 0;
         }
-        crate::fonts::install(&cc.egui_ctx);
+        let mono_ui0 = cfg.theme.mono_ui;
+        crate::fonts::install(&cc.egui_ctx, mono_ui0);
         let (tx, rx) = channel();
         let (player, player_err) = match Player::new(cfg.volume) {
             Ok(p) => (Arc::new(Mutex::new(Some(p))), String::new()),
@@ -424,6 +593,20 @@ impl App {
             themes_cache: None,
             cache_stats: None,
             ytdlp_auto_tried: false,
+            cards: Vec::new(),
+            boot_at: Instant::now(),
+            boot_done: false,
+            fonts_mono: mono_ui0,
+            wa_peaks: vec![0.0; 19],
+            wa_sel: Vec::new(),
+            wa_anchor: None,
+            wa_scroll: 0.0,
+            wa_last_idx: None,
+            wa_np: false,
+            wa_menu: 0,
+            wa_menu_pos: egui::pos2(0.0, 0.0),
+            wa_menu_t0: Instant::now(),
+            wa_drag: None,
             yt_query: String::new(),
             yt_results: vec![],
             yt_busy: false,
@@ -494,7 +677,7 @@ impl App {
         app.init_integrations(&cc.egui_ctx);
         // an empty library, or one saved before covers were fingerprinted (every song would otherwise keep sharing
         // the first cover of its folder): scan now
-        if app.library.is_empty() || app.library.iter().any(|t| matches!(t.source, Source::Local(_)) && t.art == 0) {
+        if app.library.is_empty() || app.library.iter().any(|t| matches!(t.source, Source::Local(_)) && (t.art == 0 || t.tech == 0)) {
             app.start_scan();
         }
         app
@@ -840,6 +1023,36 @@ impl App {
         }
     }
 
+    /// Frame for one of the four panels. Boxed layout: a bordered card with a gap around it (`gap` = outer margin
+    /// left / right / top / bottom in half-gaps, so two neighbours add up to one gap); flat layout: the plain panel.
+    fn panel_frame(&self, fill: Color32, inner: Margin, gap: [i8; 4], fade: f32) -> Frame {
+        let f = Frame::new().fill(fill.gamma_multiply(fade)).inner_margin(inner);
+        if !self.cfg.cards {
+            return f;
+        }
+        let th = &self.cfg.theme;
+        let h = GAP / 2;
+        // terminal look: a solid 2px border in the theme's border colour; otherwise a softer hairline
+        let stroke = if th.tui { Stroke::new(2.0, col(th.border).gamma_multiply(fade)) } else { Stroke::new(th.border_w.clamp(1.0, 2.0), ui::with_alpha(col(th.border), 0.7 * fade)) };
+        f.outer_margin(Margin { left: gap[0] * h, right: gap[1] * h, top: gap[2] * h, bottom: gap[3] * h }).stroke(stroke)
+    }
+
+    /// Extra panel size taken by the gaps (half-gap units), so a card's content keeps its width.
+    fn gap_px(&self, half_gaps: i8) -> f32 {
+        if self.cfg.cards {
+            (half_gaps * (GAP / 2)) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// Switch the look (Settings, the L key, the command palette) and say which one it is.
+    fn set_look(&mut self, look: Look) {
+        self.cfg.set_look(look);
+        self.dirty = true;
+        self.toast(format!("Look: {}", look.name()));
+    }
+
     /// Panel fill: translucent when the blurred-cover backdrop is showing (frosted glass).
     fn glass(&self, c: Rgb) -> Color32 {
         let th = &self.cfg.theme;
@@ -850,12 +1063,12 @@ impl App {
     /// Blurred cover over the whole window (cross-fades between songs), behind every panel.
     fn paint_backdrop(&self, ctx: &egui::Context) {
         let th = &self.cfg.theme;
+        let screen = ctx.content_rect();
+        let p = ctx.layer_painter(egui::LayerId::background());
+        p.rect_filled(screen, 0.0, col(th.bg)); // also what shows in the gaps between cards
         if !th.backdrop {
             return;
         }
-        let screen = ctx.content_rect();
-        let p = ctx.layer_painter(egui::LayerId::background());
-        p.rect_filled(screen, 0.0, col(th.bg));
         let s = screen.width().max(screen.height()) * 1.2;
         let r = egui::Rect::from_center_size(screen.center(), vec2(s, s));
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -1354,7 +1567,7 @@ impl App {
         let playing = self.has_audio && !self.paused;
         self.wake_playing.store(playing || self.loading.is_some() || self.seeking, Ordering::Relaxed);
         if playing {
-            if self.cfg.theme.show_viz || self.cfg.theme.beat_ui || self.fs_viz || self.ipc.as_ref().map(|i| i.has_bar_subscribers()).unwrap_or(false) {
+            if self.cfg.theme.show_viz || self.cfg.theme.beat_ui || self.fs_viz || self.cfg.winamp || self.ipc.as_ref().map(|i| i.has_bar_subscribers()).unwrap_or(false) {
                 if let Some((snap, sr)) = self.with_player(|p| p.snapshot()) {
                     self.analyzer.update(&snap, sr);
                     viz2::feed(&snap, self.fx.beat, col(self.fx.second));
@@ -1499,6 +1712,14 @@ impl App {
             self.cfg.show_np = !self.cfg.show_np;
             self.dirty = true;
         }
+        if k(Key::B) {
+            self.cfg.mini_nav = !self.cfg.mini_nav;
+            self.dirty = true;
+        }
+        if k(Key::L) {
+            let next = self.cfg.look().next();
+            self.set_look(next);
+        }
         if k(Key::Slash) {
             self.focus_search = true;
             if !matches!(self.tab, Tab::Library | Tab::YouTube) {
@@ -1526,90 +1747,130 @@ impl App {
     fn ui_sidebar(&mut self, ui: &mut egui::Ui) {
         let th = self.cfg.theme.clone();
         let acc = col(self.accent_rgb());
-        let frame = Frame::new().fill(self.glass(th.surface)).inner_margin(Margin { left: 18, right: 0, top: 14, bottom: 14 });
-        egui::Panel::left("nav").exact_size(212.0).resizable(false).frame(frame).show(ui, |ui| {
-            // gradient hairline down the panel's right edge
-            {
+        let cards = self.cfg.cards;
+        let mini = self.cfg.mini_nav;
+        let inner = Margin { left: if mini { 8 } else { 18 }, right: if cards { if mini { 8 } else { 12 } } else { 0 }, top: 14, bottom: 14 };
+        let bk = self.boot_k(0.95);
+        let frame = self.panel_frame(self.glass(th.surface), inner, [2, 1, 2, 2], bk);
+        let width = if mini { 70.0 } else { 212.0 };
+        let resp = egui::Panel::left("nav").exact_size(width + self.gap_px(3)).resizable(false).show_separator_line(!cards).frame(frame).show(ui, |ui| {
+            ui.set_opacity(bk);
+            // gradient hairline down the panel's right edge (the boxed layout has a border instead)
+            if !cards {
                 let r = ui.max_rect().expand2(vec2(0.0, 14.0));
                 let p = ui.painter().with_clip_rect(r.expand2(vec2(2.0, 0.0)));
                 ui::grad_rect(&p, egui::Rect::from_min_size(egui::pos2(r.right() - 1.0, r.top()), vec2(1.0, r.height())), ui::with_alpha(acc, 0.55), ui::with_alpha(col(th.border), 0.25));
             }
-            ui::logo(ui, &th, acc);
+            ui::logo(ui, &th, acc, mini);
             ui.add_space(10.0);
-            ui::section(ui, &th, acc, "BROWSE");
-            ui.add_space(4.0);
+            if !mini {
+                ui::section(ui, &th, acc, "BROWSE");
+                ui.add_space(4.0);
+            }
             let items = [
-                (Tab::Library, "Library"),
-                (Tab::Albums, "Albums"),
-                (Tab::Artists, "Artists"),
-                (Tab::YouTube, "YouTube"),
-                (Tab::Playlists, "Playlists"),
-                (Tab::Queue, "Queue"),
-                (Tab::Sound, "Sound"),
-                (Tab::Settings, "Settings"),
+                (Tab::Library, "Library", "LIB"),
+                (Tab::Albums, "Albums", "ALB"),
+                (Tab::Artists, "Artists", "ART"),
+                (Tab::YouTube, "YouTube", "YT"),
+                (Tab::Playlists, "Playlists", "LIST"),
+                (Tab::Queue, "Queue", "QUE"),
+                (Tab::Sound, "Sound", "SND"),
+                (Tab::Settings, "Settings", "SET"),
             ];
             ui.spacing_mut().item_spacing.y = 2.0;
-            for (n, (t, name)) in items.into_iter().enumerate() {
-                let sel = self.tab == t;
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-                let p = ui.painter();
-                let hv = ui.ctx().animate_bool_with_time(resp.id.with("navt"), resp.hovered(), 0.12);
-                let sa = ui.ctx().animate_bool_with_time(resp.id.with("navs"), sel, if th.motion { 0.18 } else { 0.0 });
-                if sa > 0.0 {
-                    ui::grad_h(p, rect, ui::with_alpha(acc, 0.27 * sa), ui::with_alpha(acc, 0.0));
-                    ui::grad_h(p, egui::Rect::from_min_size(rect.min, vec2(14.0, rect.height())), ui::with_alpha(acc, 0.30 * sa), ui::with_alpha(acc, 0.0));
-                    p.rect_filled(egui::Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(4.0, rect.height() * sa)), CornerRadius::ZERO, acc);
-                }
-                if hv > 0.0 && !sel {
-                    ui::grad_h(p, rect, ui::with_alpha(col(th.surface2), 0.9 * hv), ui::with_alpha(col(th.surface2), 0.0));
-                }
-                let ink = if sel { col(th.text) } else { col(theme::mix(theme::mix(th.muted, th.bg, 0.2), th.text, hv * 0.8)) };
-                let num = if sel { acc } else { ui::with_alpha(col(th.muted), 0.55 + 0.3 * hv) };
-                // the index doubles as the 1-8 keyboard shortcut
-                p.text(rect.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, format!("{:02}", n + 1), FontId::monospace(10.5 * th.font_scale), num);
-                p.text(rect.left_center() + vec2(42.0 + 3.0 * hv, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(if sel { 15.5 } else { 15.0 } * th.font_scale), ink);
-                if resp.clicked() {
-                    self.tab = t;
+            if th.tui || mini {
+                self.tui_nav(ui, &th, acc, &items, mini);
+            } else {
+                for (n, (t, name, _)) in items.iter().enumerate() {
+                    let sel = self.tab == *t;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                    let p = ui.painter();
+                    let hv = ui.ctx().animate_bool_with_time(resp.id.with("navt"), resp.hovered(), 0.12);
+                    let sa = ui.ctx().animate_bool_with_time(resp.id.with("navs"), sel, if th.motion { 0.18 } else { 0.0 });
+                    if sa > 0.0 {
+                        ui::grad_h(p, rect, ui::with_alpha(acc, 0.27 * sa), ui::with_alpha(acc, 0.0));
+                        ui::grad_h(p, egui::Rect::from_min_size(rect.min, vec2(14.0, rect.height())), ui::with_alpha(acc, 0.30 * sa), ui::with_alpha(acc, 0.0));
+                        p.rect_filled(egui::Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(4.0, rect.height() * sa)), CornerRadius::ZERO, acc);
+                    }
+                    if hv > 0.0 && !sel {
+                        ui::grad_h(p, rect, ui::with_alpha(col(th.surface2), 0.9 * hv), ui::with_alpha(col(th.surface2), 0.0));
+                    }
+                    let ink = if sel { col(th.text) } else { col(theme::mix(theme::mix(th.muted, th.bg, 0.2), th.text, hv * 0.8)) };
+                    let num = if sel { acc } else { ui::with_alpha(col(th.muted), 0.55 + 0.3 * hv) };
+                    // the index doubles as the 1-8 keyboard shortcut
+                    p.text(rect.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, format!("{:02}", n + 1), FontId::monospace(10.5 * th.font_scale), num);
+                    p.text(rect.left_center() + vec2(42.0 + 3.0 * hv, 0.0), Align2::LEFT_CENTER, *name, FontId::proportional(if sel { 15.5 } else { 15.0 } * th.font_scale), ink);
+                    if resp.clicked() {
+                        self.tab = *t;
+                    }
                 }
             }
             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                 ui.add_space(4.0);
-                // one hint per line: keycap + label, never wraps mid-phrase
-                for (k, what) in [("V", "side panel"), ("F", "fullscreen"), ("Z", "visualizer"), ("Ctrl+K", "palette")] {
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-                    ui::keycap(ui.painter(), &th, r.left_center(), k);
-                    ui.painter().text(r.left_center() + vec2(60.0, 0.0), Align2::LEFT_CENTER, what, FontId::proportional(11.0 * th.font_scale), col(th.muted));
+                // collapse / expand the sidebar (also the B key)
+                {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let hv = ui.ctx().animate_bool_with_time(resp.id.with("mini"), resp.hovered(), 0.12);
+                    let ink = col(theme::mix(th.muted, ui::rgb_of(acc), hv));
+                    let (at, anchor) = if mini { (r.center(), Align2::CENTER_CENTER) } else { (r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER) };
+                    ui.painter().text(at, anchor, if mini { ">>" } else { "<<  collapse  (B)" }, FontId::monospace(10.5 * th.font_scale), ink);
+                    if resp.clicked() {
+                        self.cfg.mini_nav = !self.cfg.mini_nav;
+                        self.dirty = true;
+                    }
+                }
+                if !mini {
+                    // one hint per line: keycap + label, never wraps mid-phrase
+                    for (k, what) in [("V", "side panel"), ("F", "fullscreen"), ("Z", "visualizer"), ("Ctrl+K", "palette")] {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                        ui::keycap(ui.painter(), &th, r.left_center(), k);
+                        ui.painter().text(r.left_center() + vec2(60.0, 0.0), Align2::LEFT_CENTER, what, FontId::proportional(11.0 * th.font_scale), col(th.muted));
+                    }
                 }
                 ui.add_space(6.0);
-                let dot = |ui: &mut egui::Ui, ok: bool, name: &str| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                        let c = if ok { Color32::from_rgb(163, 190, 140) } else { Color32::from_rgb(191, 97, 106) };
+                let checks = [(self.ffmpeg_ok, "ffmpeg"), (self.yt_ok, "yt-dlp"), (youtube::js_runtime().is_some(), "js runtime")];
+                // bottom-up: the last one added ends up on top, so go through them backwards
+                for (ok, name) in checks.into_iter().rev() {
+                    let c = if ok { Color32::from_rgb(163, 190, 140) } else { Color32::from_rgb(191, 97, 106) };
+                    if mini {
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
+                        let sq = egui::Rect::from_center_size(r.center(), vec2(8.0, 8.0));
                         if ok {
-                            ui.painter().rect_filled(r.expand(2.5), CornerRadius::ZERO, ui::with_alpha(c, 0.18));
+                            ui.painter().rect_filled(sq.expand(2.5), CornerRadius::ZERO, ui::with_alpha(c, 0.18));
                         }
-                        ui.painter().rect_filled(r.shrink(1.0), CornerRadius::ZERO, c);
-                        ui.label(RichText::new(name).font(FontId::monospace(10.5 * th.font_scale)).color(col(th.muted)));
-                    });
-                };
-                dot(ui, self.ffmpeg_ok, "ffmpeg");
-                dot(ui, self.yt_ok, "yt-dlp");
-                dot(ui, youtube::js_runtime().is_some(), "js runtime");
+                        ui.painter().rect_filled(sq.shrink(1.0), CornerRadius::ZERO, c);
+                        resp.on_hover_text(name);
+                    } else {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                            if ok {
+                                ui.painter().rect_filled(r.expand(2.5), CornerRadius::ZERO, ui::with_alpha(c, 0.18));
+                            }
+                            ui.painter().rect_filled(r.shrink(1.0), CornerRadius::ZERO, c);
+                            ui.label(RichText::new(name).font(FontId::monospace(10.5 * th.font_scale)).color(col(th.muted)));
+                        });
+                    }
+                }
             });
         });
+        self.note_card(if mini { "MENU" } else { "SIDEBAR" }, resp.response.rect, [2, 1, 2, 2]);
     }
 
 
     fn ui_bottom(&mut self, ui: &mut egui::Ui) {
         let th = self.cfg.theme.clone();
         let acc = col(self.accent_rgb());
-        let frame = Frame::new().fill(self.glass(th.surface)).inner_margin(Margin::symmetric(20, 10));
-        egui::Panel::bottom("player").resizable(false).frame(frame).show(ui, |ui| {
+        let cards = self.cfg.cards;
+        let bk = self.boot_k(1.15);
+        let frame = self.panel_frame(self.glass(th.surface), Margin::symmetric(20, 10), [1, 1, 1, 2], bk);
+        let resp = egui::Panel::bottom("player").resizable(false).show_separator_line(!cards).frame(frame).show(ui, |ui| {
+            ui.set_opacity(bk);
             let cur = self.current.clone();
             let playing = (self.has_audio && !self.paused) || self.loading.is_some();
             let pos = self.display_pos();
             let dur = cur.as_ref().map(|t| t.duration).unwrap_or(0.0);
-            {
+            if !cards {
                 let r = ui.max_rect().expand2(vec2(20.0, 10.0));
                 let p = ui.painter().with_clip_rect(r);
                 ui::grad_h(&p, egui::Rect::from_min_size(r.min, vec2(r.width(), 2.0)), ui::with_alpha(acc, 0.9), ui::with_alpha(acc, 0.0));
@@ -1721,6 +1982,7 @@ impl App {
                 });
             });
         });
+        self.note_card("PLAYER", resp.response.rect, [1, 1, 1, 2]);
     }
 
     // ───────────────────────── tabs ─────────────────────────
@@ -1728,6 +1990,15 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, title: &str, sub: &str) {
         let acc = col(self.accent_rgb());
         let th = &self.cfg.theme;
+        if th.wa {
+            // classic player: a small LED-style heading line instead of a big page title
+            ui.label(RichText::new(title.to_uppercase()).font(FontId::monospace(13.0 * th.font_scale)).color(acc));
+            if !sub.is_empty() {
+                ui.label(RichText::new(sub).font(FontId::monospace(10.5 * th.font_scale)).color(col(th.muted)));
+            }
+            ui.add_space(6.0);
+            return;
+        }
         ui.label(RichText::new(title).size(28.0 * th.font_scale));
         ui.add_space(4.0);
         // accent slab + hairline that fades across the page
@@ -2368,9 +2639,12 @@ impl App {
                         ui.set_opacity(0.2 + 0.8 * k);
                         let r = frame.show(ui, |ui| {
                             ui.set_max_width(460.0); // long messages wrap instead of making a tall, narrow box
-                            ui.label(RichText::new(s).font(FontId::monospace(12.5 * th.font_scale)).color(col(th.text)));
+                            ui.label(RichText::new(if th.tui { format!("> {s}") } else { s.clone() }).font(FontId::monospace(12.5 * th.font_scale)).color(col(th.text)));
                         });
                         let b = r.response.rect;
+                        if th.tui {
+                            ui::glow_ring(ui.painter(), b, acc, th.glow_a() * 0.6 * k);
+                        }
                         ui.painter().rect_filled(egui::Rect::from_min_size(b.min, vec2(3.0, b.height())), CornerRadius::ZERO, acc);
                         ui::grad_h(ui.painter(), egui::Rect::from_min_size(b.min, vec2(40.0, b.height())), ui::with_alpha(acc, 0.18), ui::with_alpha(acc, 0.0));
                     });
@@ -2386,6 +2660,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.fonts_mono != self.cfg.theme.mono_ui {
+            self.fonts_mono = self.cfg.theme.mono_ui;
+            crate::fonts::install(&ctx, self.fonts_mono);
+        }
         // egui handles Ctrl+C / Ctrl+V itself and only talks to its own clipboard, which is not the system one when
         // egui's Wayland clipboard backend is unavailable. So mirror the system clipboard into egui's whenever the
         // window gains focus (copying in another app always means focus moved away and came back).
@@ -2431,8 +2709,18 @@ impl eframe::App for App {
         self.apply_theme(&ctx);
         self.keys(&ctx);
         self.paint_backdrop(&ctx);
+        self.cards.clear();
 
         ui::set_beat(self.fx.beat);
+        if self.cfg.winamp {
+            self.ui_winamp(ui);
+            self.ui_fullscreen(&ctx);
+            self.ui_toasts(&ctx);
+            self.ui_palette(&ctx);
+            self.wa_menu(&ctx);
+            self.ui_boot(&ctx);
+            return;
+        }
         self.ui_sidebar(ui);
         let win_w = ui.ctx().content_rect().width();
         // responsive: the side panel narrows, then hides, so the centre never gets squeezed under it
@@ -2441,10 +2729,12 @@ impl eframe::App for App {
             self.ui_right(ui);
         }
         self.ui_bottom(ui);
-        let frame = Frame::new().fill(self.glass(self.cfg.theme.bg)).inner_margin(Margin::symmetric(24, 18));
+        let bk = self.boot_k(1.0);
+        let frame = self.panel_frame(self.glass(self.cfg.theme.bg), Margin::symmetric(24, 18), [1, 1, 2, 1], bk);
         let glow_acc = col(self.accent_rgb());
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            let r = ui.max_rect().expand2(vec2(26.0, 20.0));
+        let central = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            ui.set_opacity(bk);
+            let r = ui.max_rect().expand2(vec2(24.0, 18.0));
             let painter = ui.painter().with_clip_rect(r);
             ui::grad_rect(&painter, egui::Rect::from_min_size(r.min, vec2(r.width(), 230.0)), ui::with_alpha(glow_acc, 0.11), ui::with_alpha(glow_acc, 0.0));
             if self.cfg.theme.motion && self.fx.tab_t < 1.0 {
@@ -2464,9 +2754,12 @@ impl eframe::App for App {
             Tab::Settings => self.ui_settings(ui),
             }
         });
+        self.note_card(tui::tab_legend(self.tab), central.response.rect, [1, 1, 2, 1]);
+        self.paint_cards(&ctx);
         self.ui_fullscreen(&ctx);
         self.ui_toasts(&ctx);
         self.ui_palette(&ctx);
+        self.ui_boot(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2477,6 +2770,32 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_look_keeps_its_own_theme() {
+        let mut c = Persist::default();
+        assert_eq!(c.look(), Look::Classic, "the classic player look is the default");
+        for look in [Look::Terminal, Look::Boxed, Look::Original, Look::Classic] {
+            c.set_look(look);
+            assert_eq!(c.look(), look);
+            assert_eq!(c.theme.wa, look == Look::Classic);
+            assert_eq!(c.theme.tui, look == Look::Terminal);
+            assert_eq!(c.cards, look != Look::Original);
+        }
+        // a colour chosen in one look is still there after visiting the others
+        c.set_look(Look::Terminal);
+        c.theme.accent = ACCENTS[3].1;
+        c.set_look(Look::Boxed);
+        assert_ne!(c.theme.accent, ACCENTS[3].1);
+        c.set_look(Look::Terminal);
+        assert_eq!(c.theme.accent, ACCENTS[3].1);
+        // the L key walks through all four and comes back
+        let mut l = Look::Classic;
+        for _ in 0..4 {
+            l = l.next();
+        }
+        assert_eq!(l, Look::Classic);
+    }
 
     #[test]
     fn old_state_files_are_migrated() {

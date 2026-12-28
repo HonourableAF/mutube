@@ -34,6 +34,10 @@ pub struct Track {
     /// embedded picture, anything else identifies the picture. Songs share a cover only when this matches.
     #[serde(default)]
     pub art: u64,
+    /// Technical info for the player display, packed: kbps (16 bits) | kHz << 16 (8 bits) | channels << 24 (4 bits).
+    /// 0 = unknown (YouTube, or not read yet).
+    #[serde(default)]
+    pub tech: u32,
 }
 
 impl Track {
@@ -105,9 +109,12 @@ fn read_track(path: &Path) -> Track {
         disc: 0,
         mtime: 0,
         art: 1,
+        tech: 0,
     };
     if let Ok(tagged) = lofty::read_from_path(path) {
         t.duration = tagged.properties().duration().as_secs_f32();
+        let pr = tagged.properties();
+        t.tech = pr.audio_bitrate().unwrap_or(0).min(0xFFFF) | ((pr.sample_rate().unwrap_or(0) / 1000).min(0xFF) << 16) | ((pr.channels().unwrap_or(0) as u32).min(0xF) << 24);
         t.art = embedded_picture(&tagged).map(|b| art_id(&b)).unwrap_or(1);
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             if let Some(x) = tag.title() {
@@ -180,7 +187,7 @@ pub fn scan(dirs: Vec<PathBuf>, old: Vec<Track>, prog: std::sync::Arc<ScanProgre
                 let Some(p) = paths.get(i) else { break };
                 let m = mtime_of(p);
                 let t = match known.get(p) {
-                    Some(t) if t.mtime == m && m != 0 && t.art != 0 => t.clone(),
+                    Some(t) if t.mtime == m && m != 0 && t.art != 0 && t.tech != 0 => t.clone(),
                     _ => {
                         let mut t = read_track(p);
                         t.mtime = m;
@@ -305,6 +312,7 @@ mod tests {
             disc: 0,
             mtime: 0,
             art,
+            tech: 0,
         };
         assert_ne!(mk("a", art_id(b"one")).thumb_key(), mk("b", art_id(b"two")).thumb_key());
         assert_eq!(mk("a", art_id(b"same")).thumb_key(), mk("b", art_id(b"same")).thumb_key());

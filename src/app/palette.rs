@@ -12,6 +12,10 @@ pub(super) enum PAct {
     Autoplay,
     Viz,
     CycleViz,
+    LookClassic,
+    LookTerminal,
+    LookBoxed,
+    LookOriginal,
     Panel,
     Rescan,
     Eq,
@@ -59,6 +63,10 @@ fn actions() -> Vec<(&'static str, PAct)> {
         ("Clear upcoming songs", PAct::ClearUpcoming),
         ("Keep current song offline", PAct::Keep),
         ("Fullscreen visualizer", PAct::Fullscreen),
+        ("Look: Classic player", PAct::LookClassic),
+        ("Look: Terminal", PAct::LookTerminal),
+        ("Look: Boxed cards", PAct::LookBoxed),
+        ("Look: Original", PAct::LookOriginal),
         ("Clear queue", PAct::ClearQueue),
         ("Sleep timer off", PAct::SleepOff),
         ("Sleep in 15 minutes", PAct::Sleep15),
@@ -250,6 +258,10 @@ impl App {
                 let ctx = self.ctx.clone();
                 self.set_fullscreen_viz(&ctx, true);
             }
+            PAct::LookClassic => self.set_look(Look::Classic),
+            PAct::LookTerminal => self.set_look(Look::Terminal),
+            PAct::LookBoxed => self.set_look(Look::Boxed),
+            PAct::LookOriginal => self.set_look(Look::Original),
             PAct::ClearQueue => {
                 self.cfg.queue.clear();
                 self.cfg.queue_idx = None;
@@ -358,9 +370,9 @@ impl App {
             .anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.15))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::new()
+                let pal_frame = Frame::new()
                     .fill(col(th.surface))
-                    .stroke(Stroke::new(1.0, col(theme::mix(th.border, ui::rgb_of(acc), 0.45))))
+                    .stroke(Stroke::new(if th.tui { 2.0 } else { 1.0 }, col(theme::mix(th.border, ui::rgb_of(acc), 0.45))))
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
                     ui.set_width(900.0);
@@ -430,6 +442,16 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Enter run   Shift+Enter add to queue   Alt+Enter play next   Ctrl+N/P move   Esc close").small().color(col(th.muted)));
                 });
+                if th.tui {
+                    // neon edge, and a legend on the top border like the other boxes
+                    let b = pal_frame.response.rect;
+                    ui::glow_ring(ui.painter(), b, acc, th.glow_a());
+                    let font = FontId::monospace(10.0 * th.font_scale);
+                    let g = ui.painter().layout_no_wrap("COMMAND".to_string(), font.clone(), acc);
+                    let at = egui::pos2(b.left() + 14.0, b.top());
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(at.x - 5.0, at.y - g.size().y / 2.0 - 1.0), vec2(g.size().x + 10.0, g.size().y + 2.0)), CornerRadius::ZERO, col(th.bg));
+                    ui::glow_text(ui.painter(), at, Align2::LEFT_CENTER, "COMMAND", font, acc, th.glow_a());
+                }
             });
         if let Some(h) = hover_sel {
             self.pal_sel = h;

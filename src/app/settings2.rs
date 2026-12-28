@@ -143,6 +143,59 @@ impl App {
         let acc = self.accent_rgb();
 
         heading(ui, &th0, "LOOK & MOTION");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Look");
+            for look in Look::ALL {
+                if ui.selectable_label(self.cfg.look() == look, look.name()).clicked() {
+                    self.set_look(look);
+                }
+            }
+        });
+        ui.label(RichText::new(format!("{}   (the L key switches to the next look)", self.cfg.look().blurb())).size(11.0).color(col(th0.muted)));
+        if self.cfg.winamp {
+            ui.horizontal(|ui| {
+                ui.label("Window size");
+                for (n, label) in [(0u8, "Auto"), (1, "1x"), (2, "2x"), (3, "3x")] {
+                    if ui.selectable_label(self.cfg.wa_scale == n, label).clicked() {
+                        self.cfg.wa_scale = n;
+                        self.dirty = true;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                for (label, which) in [("Equalizer", 0u8), ("Playlist", 1), ("Library", 2)] {
+                    let flag = match which {
+                        0 => &mut self.cfg.wa_eq,
+                        1 => &mut self.cfg.wa_pl,
+                        _ => &mut self.cfg.wa_ml,
+                    };
+                    if ui.checkbox(flag, label).changed() {
+                        self.dirty = true;
+                    }
+                }
+            });
+            ui.label(RichText::new("The LED colour is the accent colour below (LED Green / Amber / Cyan fit best).").size(11.0).color(col(th0.muted)));
+        }
+        if !self.cfg.winamp {
+        if ui.checkbox(&mut self.cfg.cards, "Boxed layout (Mutube panels): every section is a card with a gap around it").changed() {
+            self.dirty = true;
+        }
+        if ui.checkbox(&mut self.cfg.theme.tui, "Terminal styling: labelled borders, neon glow, chamfered menu rows").changed() {
+            self.dirty = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Glow");
+            if ui.add(egui::Slider::new(&mut self.cfg.theme.glow, 0.0..=2.0).custom_formatter(|v, _| if v < 0.05 { "off".to_string() } else { format!("{v:.1}") })).changed() {
+                self.dirty = true;
+            }
+        });
+        if ui.checkbox(&mut self.cfg.boot_anim, "Boot animation: a short log screen, then the panels fade in").changed() {
+            self.dirty = true;
+        }
+        if ui.checkbox(&mut self.cfg.mini_nav, "Mini sidebar (the B key)").changed() {
+            self.dirty = true;
+        }
+        }
         {
             let th = &mut self.cfg.theme;
             ui.horizontal_wrapped(|ui| {

@@ -401,7 +401,7 @@ fn parse_line(line: &str) -> Option<Track> {
         .unwrap_or("YouTube")
         .to_string();
     let duration = v.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
-    Some(Track { title, artist, album: "YouTube".into(), duration, source: Source::Youtube(id), no: 0, disc: 0, mtime: 0, art: 0 })
+    Some(Track { title, artist, album: "YouTube".into(), duration, source: Source::Youtube(id), no: 0, disc: 0, mtime: 0, art: 0, tech: 0 })
 }
 
 fn run_flat(target: &str) -> Result<Vec<Track>, String> {

@@ -1,7 +1,8 @@
 [package]
 name = "mutube"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+license = "MIT"
 description = "Minimal, themeable Rust music player for Linux (Wayland and X11): local library + YouTube with thumbnails"
 
 [dependencies]

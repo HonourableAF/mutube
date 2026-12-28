@@ -316,7 +316,7 @@ mod tests {
         // a fake `yt-dlp` that writes a 2 s wav to stdout (like `yt-dlp -o -`)
         let dir = std::env::temp_dir().join("mutube_fake_ytdlp");
         let _ = std::fs::create_dir_all(&dir);
-        let wav = std::env::temp_dir().join("mutube_pcm_test.wav");
+        let wav = std::env::temp_dir().join("mutube_pcm_ytdlp_test.wav");
         if !wav.exists() {
             // self-sufficient: tests run in parallel, so do not rely on a sibling test having written it
             let ok = Command::new("ffmpeg")
